@@ -1,4 +1,5 @@
 import { toLanguage, type Language } from '@/lib/i18n/languages'
+import { SCORE_KEYS, type ScoreKey } from '@/lib/scores'
 
 /**
  * Per-coach configuration — TS is the SOURCE OF TRUTH for which dials exist and
@@ -23,11 +24,11 @@ export type SummaryStyle = 'detailed' | 'concise'
 
 export interface CoachConfig {
   /**
-   * Presentation + narrative dial. When false, this coach's views hide the
-   * macro-COMPLIANCE surfaces (dashboard stat, client-detail adherence badge,
-   * AI-review cal-adherence stat) AND the coachSummary is instructed to omit
-   * macro/adherence language. Raw macro targets and the macro editor are
-   * unaffected. For training-only coaches who don't run nutrition.
+   * Whether this coach works with nutrition. When false, macros are gone
+   * everywhere: no targets on the client form, no food on the check-in, no
+   * adherence or macro proposal from the engine, no food talk in coachSummary.
+   * Targets and logged food already stored are kept, so switching it back on
+   * brings them back. (The key keeps its old name: it is what is stored.)
    */
   showMacros: boolean
   /**
@@ -52,6 +53,13 @@ export interface CoachConfig {
    * untouched. Affects coachSummary only. See lib/ai-coach.ts.
    */
   summaryStyle: SummaryStyle
+  /**
+   * Extra scores this coach asks for on the check-in, on top of sleep and
+   * fatigue (see lib/scores.ts). Order follows SCORE_KEYS, not the click order.
+   */
+  scores: ScoreKey[]
+  /** True once the coach has been through /setup. Only hides the reminder. */
+  setupDone: boolean
 }
 
 export const DEFAULT_COACH_CONFIG: CoachConfig = {
@@ -59,6 +67,8 @@ export const DEFAULT_COACH_CONFIG: CoachConfig = {
   draftClientMessage: true,
   defaultClientLanguage: 'en',
   summaryStyle: 'detailed',
+  scores: [],
+  setupDone: false,
 }
 
 /**
@@ -82,6 +92,24 @@ export function mergeCoachConfig(stored: unknown): CoachConfig {
     // Only 'concise' overrides the default; missing/garbage/'detailed' all stay
     // 'detailed', so a malformed value can never silently shorten a summary.
     if (s.summaryStyle === 'concise') out.summaryStyle = 'concise'
+    if (Array.isArray(s.scores)) {
+      const chosen = s.scores as unknown[]
+      out.scores = SCORE_KEYS.filter((key) => chosen.includes(key))
+    }
+    if (s.setupDone === true) out.setupDone = true
   }
   return out
+}
+
+/**
+ * Whether going from one config to the other changes what the AI is asked.
+ * Only then are the saved, unapproved analyses out of date.
+ */
+export function changesAnalysis(before: CoachConfig, after: CoachConfig): boolean {
+  return (
+    before.showMacros !== after.showMacros ||
+    before.draftClientMessage !== after.draftClientMessage ||
+    before.summaryStyle !== after.summaryStyle ||
+    before.scores.join() !== after.scores.join()
+  )
 }

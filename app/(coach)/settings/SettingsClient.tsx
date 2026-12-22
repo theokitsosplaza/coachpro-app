@@ -4,17 +4,9 @@ import { useState, useTransition } from "react";
 import {
   User,
   Sparkles,
-  CreditCard,
-  Bell,
-  Eye,
-  Check,
-  Copy,
-  Shield,
   CheckCircle2,
   Globe,
   Clock,
-  MessageSquare,
-  Info,
   UserPlus,
   Loader2,
   ArrowUp,
@@ -24,7 +16,7 @@ import {
 } from "lucide-react";
 import { buttonClass } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { updateCoachProfile, inviteCoach, saveCoachQuestionnaire, saveCoachConfig, type InviteCoachState } from "./actions";
+import { updateCoachProfile, inviteCoach, saveCoachQuestionnaire, type InviteCoachState } from "./actions";
 import {
   DEFAULT_QUESTIONS,
   MIN_SELECT_OPTIONS,
@@ -33,12 +25,12 @@ import {
   type CoachQuestion,
   type QuestionType,
 } from "@/lib/questionnaire";
-import { type CoachConfig, type SummaryStyle } from "@/lib/coach-config";
-import { LANGUAGES, type Language } from "@/lib/i18n/languages";
+import type { CoachConfig } from "@/lib/coach-config";
+import { CoachConfigForm } from "@/components/coach-config-form";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-type SettingsTab = "general" | "copilot" | "billing" | "notifications";
+type SettingsTab = "general" | "copilot";
 
 export type CoachProfile = {
   name: string;
@@ -61,60 +53,6 @@ const INPUT = cn(
 );
 
 // ── Primitives ────────────────────────────────────────────────────────────────
-
-function Toggle({
-  checked,
-  onChange,
-  id,
-}: {
-  checked: boolean;
-  onChange: () => void;
-  id?: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      id={id}
-      onClick={onChange}
-      className={cn(
-        "relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent",
-        "transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
-        checked ? "bg-accent" : "bg-white/10"
-      )}
-    >
-      <span
-        className={cn(
-          "pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition-transform duration-200",
-          checked ? "translate-x-5" : "translate-x-0"
-        )}
-      />
-    </button>
-  );
-}
-
-function ToggleRow({
-  label,
-  description,
-  checked,
-  onChange,
-}: {
-  label: string;
-  description: string;
-  checked: boolean;
-  onChange: () => void;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-6 py-4">
-      <div className="min-w-0">
-        <p className="text-sm font-bold text-text">{label}</p>
-        <p className="mt-0.5 text-[13px] text-muted-1">{description}</p>
-      </div>
-      <Toggle checked={checked} onChange={onChange} />
-    </div>
-  );
-}
 
 function SectionCard({
   title,
@@ -152,18 +90,6 @@ function AutoSaveIndicator({ visible }: { visible: boolean }) {
     </span>
   );
 }
-
-function ComingSoonBanner({ message }: { message: string }) {
-  return (
-    <div className="mb-6 flex items-start gap-3 rounded-xl border border-[color-mix(in_oklab,var(--accent)_22%,transparent)] bg-[color-mix(in_oklab,var(--accent)_9%,var(--surface-deep))] px-4 py-3">
-      <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent-lite" strokeWidth={2} />
-      <p className="text-[13px] text-accent-lite">{message}</p>
-    </div>
-  );
-}
-
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
@@ -527,92 +453,6 @@ function QuestionnaireSection({ initialQuestions }: { initialQuestions: CoachQue
   );
 }
 
-function ConfigSection({ initialConfig }: { initialConfig: CoachConfig }) {
-  const [showMacros, setShowMacros] = useState(initialConfig.showMacros);
-  const [draftClientMessage, setDraftClientMessage] = useState(initialConfig.draftClientMessage);
-  const [defaultClientLanguage, setDefaultClientLanguage] = useState<Language>(initialConfig.defaultClientLanguage);
-  const [summaryStyle, setSummaryStyle] = useState<SummaryStyle>(initialConfig.summaryStyle);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const [isPending, startTransition] = useTransition();
-
-  const save = () => {
-    setError(null);
-    startTransition(async () => {
-      const result = await saveCoachConfig({ showMacros, draftClientMessage, defaultClientLanguage, summaryStyle });
-      if ("error" in result) { setError(result.error); return; }
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
-    });
-  };
-
-  return (
-    <SectionCard
-      title="AI configuration"
-      description="How the Copilot behaves for your clients. Saving re-runs pending analyses so a change takes effect immediately."
-    >
-      <div className="divide-y divide-hair">
-        <ToggleRow
-          label="Show macros & adherence"
-          description="Nutrition-compliance stats across your views, and macro/adherence language in the AI summary. Turn off if you coach training only."
-          checked={showMacros}
-          onChange={() => setShowMacros((v) => !v)}
-        />
-        <ToggleRow
-          label="Draft client messages"
-          description="Let the AI write a ready-to-send message for each client. Turn off to keep only the coach summary and the attention flag."
-          checked={draftClientMessage}
-          onChange={() => setDraftClientMessage((v) => !v)}
-        />
-      </div>
-
-      <div className="mt-4 border-t border-hair pt-4">
-        <label htmlFor="default-language" className={LABEL}>Default language for new clients</label>
-        <select
-          id="default-language"
-          value={defaultClientLanguage}
-          onChange={(e) => setDefaultClientLanguage(e.target.value as Language)}
-          disabled={isPending}
-          className={cn(INPUT, "max-w-[240px] cursor-pointer")}
-        >
-          {Object.entries(LANGUAGES).map(([code, { label }]) => (
-            <option key={code} value={code}>{label}</option>
-          ))}
-        </select>
-        <p className="mt-1.5 text-xs text-muted-2">
-          Applied only to clients you create from now on. Existing clients keep their language.
-        </p>
-      </div>
-
-      <div className="mt-4 border-t border-hair pt-4">
-        <label htmlFor="summary-style" className={LABEL}>AI summary length</label>
-        <select
-          id="summary-style"
-          value={summaryStyle}
-          onChange={(e) => setSummaryStyle(e.target.value as SummaryStyle)}
-          disabled={isPending}
-          className={cn(INPUT, "max-w-[240px] cursor-pointer")}
-        >
-          <option value="detailed">Detailed</option>
-          <option value="concise">Concise</option>
-        </select>
-        <p className="mt-1.5 text-xs text-muted-2">
-          Concise trims the numbers in each coach summary but always keeps the full explanation of what the client said.
-        </p>
-      </div>
-
-      {error && <p className="mt-3 text-xs text-red">{error}</p>}
-
-      <div className="mt-4 flex items-center gap-3 border-t border-hair pt-4">
-        <button type="button" onClick={save} disabled={isPending} className={buttonClass({ size: "md" })}>
-          {isPending ? (<><Loader2 className="h-4 w-4 animate-spin" /> Saving…</>) : "Save configuration"}
-        </button>
-        <AutoSaveIndicator visible={saved} />
-      </div>
-    </SectionCard>
-  );
-}
-
 function CopilotTab({
   initialQuestions,
   initialConfig,
@@ -622,135 +462,8 @@ function CopilotTab({
 }) {
   return (
     <div className="space-y-6">
-      {/* LIVE: per-client questionnaire manager */}
+      <CoachConfigForm initialConfig={initialConfig} saveLabel="Save" />
       <QuestionnaireSection initialQuestions={initialQuestions} />
-
-      {/* LIVE: per-coach configuration dials */}
-      <ConfigSection initialConfig={initialConfig} />
-    </div>
-  );
-}
-
-// ── Tab: Billing ──────────────────────────────────────────────────────────────
-
-function BillingTab() {
-  return (
-    <div className="rounded-2xl border border-hair bg-surface p-10 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-      <div className="mx-auto flex h-[52px] w-[52px] items-center justify-center rounded-2xl bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] text-accent-lite">
-        <CreditCard className="h-6 w-6" strokeWidth={1.7} />
-      </div>
-      <h3 className="mt-5 text-[17px] font-bold text-text">Billing is managed externally</h3>
-      <p className="mt-2 mx-auto max-w-sm text-sm leading-relaxed text-muted-1">
-        To update your plan, view invoices, or change your payment method, contact us at{" "}
-        <a
-          href="mailto:billing@vimafy.com"
-          className="font-bold text-accent-lite hover:underline"
-        >
-          billing@vimafy.com
-        </a>
-      </p>
-      <p className="mt-5 flex items-center justify-center gap-1.5 text-[12px] text-muted-2">
-        <Shield className="h-3.5 w-3.5 text-green" strokeWidth={2} />
-        Payments secured by Stripe · PCI DSS Level 1 compliant
-      </p>
-    </div>
-  );
-}
-
-// ── Tab: Notifications ────────────────────────────────────────────────────────
-
-function NotificationsTab() {
-  const [email, setEmail] = useState({
-    missedCheckin: true,
-    newClient: true,
-    aiReady: true,
-    weeklyReport: false,
-    checkInReceived: false,
-  });
-
-  const [platform, setPlatform] = useState({
-    churnRisk: true,
-    newMessage: true,
-    approvalReminder: true,
-    lowCompliance: false,
-  });
-
-  const toggleEmail = (k: keyof typeof email) => setEmail((p) => ({ ...p, [k]: !p[k] }));
-  const togglePlatform = (k: keyof typeof platform) => setPlatform((p) => ({ ...p, [k]: !p[k] }));
-
-  return (
-    <div className="space-y-6">
-      <ComingSoonBanner message="Notification delivery is coming soon — these preferences will be saved when email alerts go live." />
-
-      <SectionCard
-        title="Email Notifications"
-        description="Delivered to your registered email address"
-      >
-        <div className="divide-y divide-hair">
-          <ToggleRow
-            label="Client misses a check-in"
-            description="Alert when a client hasn't submitted after 7 days"
-            checked={email.missedCheckin}
-            onChange={() => toggleEmail("missedCheckin")}
-          />
-          <ToggleRow
-            label="New client onboarded"
-            description="Confirmation when onboarding is complete"
-            checked={email.newClient}
-            onChange={() => toggleEmail("newClient")}
-          />
-          <ToggleRow
-            label="AI analysis ready"
-            description="Notified when a new check-in synthesis is generated"
-            checked={email.aiReady}
-            onChange={() => toggleEmail("aiReady")}
-          />
-          <ToggleRow
-            label="Weekly summary report"
-            description="Every Monday — roster compliance, flags, and highlights"
-            checked={email.weeklyReport}
-            onChange={() => toggleEmail("weeklyReport")}
-          />
-          <ToggleRow
-            label="Check-in received"
-            description="Real-time email for every client submission"
-            checked={email.checkInReceived}
-            onChange={() => toggleEmail("checkInReceived")}
-          />
-        </div>
-      </SectionCard>
-
-      <SectionCard
-        title="Platform Alerts"
-        description="In-app and push notifications"
-      >
-        <div className="divide-y divide-hair">
-          <ToggleRow
-            label="High churn risk flag"
-            description="Immediate alert when a client is classified as at-risk"
-            checked={platform.churnRisk}
-            onChange={() => togglePlatform("churnRisk")}
-          />
-          <ToggleRow
-            label="New message from client"
-            description="Notification in the coaching inbox"
-            checked={platform.newMessage}
-            onChange={() => togglePlatform("newMessage")}
-          />
-          <ToggleRow
-            label="Plan approval reminder"
-            description="Prompt to review AI recommendations after 24 hours"
-            checked={platform.approvalReminder}
-            onChange={() => togglePlatform("approvalReminder")}
-          />
-          <ToggleRow
-            label="Low compliance alert"
-            description="Flag when a client's macro compliance drops below 70%"
-            checked={platform.lowCompliance}
-            onChange={() => togglePlatform("lowCompliance")}
-          />
-        </div>
-      </SectionCard>
     </div>
   );
 }
@@ -761,12 +474,9 @@ const TABS: {
   id: SettingsTab;
   label: string;
   icon: typeof User;
-  badge?: string;
 }[] = [
   { id: "general",       label: "General",       icon: User },
-  { id: "copilot",       label: "AI Copilot",    icon: Sparkles, badge: "Pro" },
-  { id: "billing",       label: "Billing",       icon: CreditCard },
-  { id: "notifications", label: "Notifications", icon: Bell },
+  { id: "copilot",       label: "How you coach", icon: Sparkles },
 ];
 
 // ── Client shell ──────────────────────────────────────────────────────────────
@@ -778,10 +488,6 @@ export function SettingsClient({ initialProfile, isAdmin, initialQuestions, init
     <div className="flex h-full min-w-0 flex-col overflow-hidden">
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-hair px-6 md:px-8">
           <h1 className="text-xl font-extrabold tracking-[-0.01em] text-text">Settings</h1>
-          <span className="flex items-center gap-1.5 text-[12.5px] text-muted-1">
-            <span className="h-[7px] w-[7px] rounded-full bg-green" />
-            Vimafy · <b className="font-bold text-accent-lite">Pro plan</b>
-          </span>
         </header>
 
         <div className="flex min-h-0 flex-1 overflow-hidden max-[860px]:flex-col">
@@ -789,7 +495,7 @@ export function SettingsClient({ initialProfile, isAdmin, initialQuestions, init
             className="flex w-56 shrink-0 flex-col gap-1 border-r border-hair px-3 py-5 max-[860px]:w-full max-[860px]:flex-row max-[860px]:gap-2 max-[860px]:overflow-x-auto max-[860px]:border-r-0 max-[860px]:border-b max-[860px]:py-2.5"
             aria-label="Settings navigation"
           >
-            {TABS.map(({ id, label, icon: Icon, badge }) => {
+            {TABS.map(({ id, label, icon: Icon }) => {
               const isActive = activeTab === id;
               return (
                 <button
@@ -811,11 +517,6 @@ export function SettingsClient({ initialProfile, isAdmin, initialQuestions, init
                   )}
                   <Icon className="relative h-4 w-4 shrink-0" strokeWidth={1.9} />
                   <span className="relative flex-1">{label}</span>
-                  {badge && (
-                    <span className="relative rounded-md bg-[color-mix(in_oklab,var(--accent)_20%,transparent)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent-lite">
-                      {badge}
-                    </span>
-                  )}
                 </button>
               );
             })}
@@ -835,9 +536,7 @@ export function SettingsClient({ initialProfile, isAdmin, initialQuestions, init
                       </div>
                       <p className="mt-1 text-[13.5px] text-muted-1">
                         {activeTab === "general"       && "Your profile and platform preferences"}
-                        {activeTab === "copilot"       && "Configure how the AI Copilot analyses your clients"}
-                        {activeTab === "billing"       && "Subscription, usage, and payment settings"}
-                        {activeTab === "notifications" && "Control when and how you are alerted"}
+                        {activeTab === "copilot"       && "What you ask your clients, and what Vimafy does with it"}
                       </p>
                     </>
                   );
@@ -846,8 +545,6 @@ export function SettingsClient({ initialProfile, isAdmin, initialQuestions, init
 
               {activeTab === "general"       && <GeneralTab initialProfile={initialProfile} isAdmin={isAdmin} />}
               {activeTab === "copilot"       && <CopilotTab initialQuestions={initialQuestions} initialConfig={initialConfig} />}
-              {activeTab === "billing"       && <BillingTab />}
-              {activeTab === "notifications" && <NotificationsTab />}
             </div>
           </main>
         </div>

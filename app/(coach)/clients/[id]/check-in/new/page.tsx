@@ -2,6 +2,8 @@ import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
 import { CheckInForm } from './CheckInForm'
 import { verifyCoachSession } from '@/lib/dal'
+import { mergeCoachConfig } from '@/lib/coach-config'
+import { parseScores } from '@/lib/scores'
 import { parseCoachQuestions, parseAnswerSet, isExplicitlyMale } from '@/lib/questionnaire'
 
 export default async function NewCheckInPage({
@@ -34,8 +36,12 @@ export default async function NewCheckInPage({
     parseAnswerSet(client.questionnaireAnswers),
   )
 
+  const config = mergeCoachConfig(coach.config)
+
   return (
     <CheckInForm
+      nutrition={config.showMacros}
+      scores={config.scores}
       clientId={client.id}
       clientName={client.name}
       showCycleFlag={showCycleFlag}
@@ -46,6 +52,7 @@ export default async function NewCheckInPage({
         loggedFats:    last.loggedFats,
         sleepScore:    last.sleepScore,
         fatigueScore:  last.fatigueScore,
+        scores:        parseScores(last.scores),
       } : null}
     />
   )

@@ -1,9 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Prisma type-inference differs between local and Vercel (fresh prisma generate),
-  // causing implicit-any errors only on Vercel. Disable blocking type-check until
-  // the local/Vercel Prisma type environment is unified. Editor type-checking unaffected.
+  // Types are checked in CI (npm run typecheck) before anything is merged.
+  // The build skips them because Vercel's fresh Prisma client once inferred
+  // types differently from a local one and blocked deploys that were fine.
   typescript: { ignoreBuildErrors: true },
 };
 

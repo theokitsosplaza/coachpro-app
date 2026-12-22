@@ -8,7 +8,6 @@ import {
   Users,
   Sparkles,
   Settings,
-  Dumbbell,
   AlertTriangle,
   LogOut,
   type LucideIcon,
@@ -28,7 +27,6 @@ const NAV_ITEMS: NavItem[] = [
   { id: "triage", label: "Triage Board", href: "/triage", icon: AlertTriangle },
   { id: "clients", label: "Clients", href: "/clients", icon: Users },
   { id: "ai-checkins", label: "AI Check-ins", href: "/ai-check-ins", icon: Sparkles },
-  { id: "programs", label: "Programs", href: "/programs", icon: Dumbbell },
   { id: "settings", label: "Settings", href: "/settings", icon: Settings },
 ];
 
@@ -37,7 +35,6 @@ function resolveActiveItem(pathname: string, override?: string): string {
   if (pathname.startsWith("/triage")) return "triage";
   if (pathname.startsWith("/clients")) return "clients";
   if (pathname.startsWith("/ai-check-ins")) return "ai-checkins";
-  if (pathname.startsWith("/programs")) return "programs";
   if (pathname.startsWith("/settings")) return "settings";
   return "dashboard";
 }

@@ -1,21 +1,19 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { analyzeClient, rationaleForFinalWarnings, type ClientInput, type CheckInInput } from '@/lib/coach-engine';
-import { generateCoachOutput, type AiCoachOutput } from '@/lib/ai-coach';
-import { appendAttentionFlag, parseAttentionSignal } from '@/lib/attention-flag';
+import { rationaleForFinalWarnings } from '@/lib/coach-engine';
+import { analyseClient, checkInRevision } from '@/lib/analysis';
+import { appendAttentionFlag } from '@/lib/attention-flag';
 import {
   parseCoachQuestions,
   parseAnswerSet,
-  renderQuestionnaireContext,
-  visibleAnswers,
-  parseProposals,
   parseResolutions,
   filterValidProposals,
 } from '@/lib/questionnaire';
-import { mergeCoachConfig } from '@/lib/coach-config';
+import { parseScores } from '@/lib/scores';
 import { createClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 // ===========================================================================
 // GET /api/checkin-analysis?clientId=<id>
@@ -80,147 +78,18 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    // The engine needs at least two points to fit a weight trend line.
-    // `code` lets the UI render this as a neutral not-enough-data state rather
-    // than a red error — it is an ordinary situation (new client, or a coach
-    // deleted down to one check-in), not a fault.
-    if (row.checkIns.length < 2) {
+    if (row.checkIns.length === 0) {
       return NextResponse.json(
-        {
-          error: 'This client needs at least 2 check-ins before an analysis can be generated.',
-          code: 'INSUFFICIENT_DATA',
-        },
+        { error: 'This client has not sent a check-in yet.', code: 'NO_CHECK_INS' },
         { status: 400 },
       );
     }
 
-    // ---- 3. Map DB rows → engine input shapes ----------------------------
-    // Field names are identical between the Prisma schema and the engine
-    // types — no renaming needed.
-    const clientInput: ClientInput = {
-      id:            row.id,
-      name:          row.name,
-      goal:          row.goal,
-      currentPhase:  row.currentPhase,
-      targetProtein: row.targetProtein,
-      targetCarbs:   row.targetCarbs,
-      targetFats:    row.targetFats,
-      language:      row.language,
-    };
-
-    const checkInInputs: CheckInInput[] = row.checkIns.map((c: (typeof row.checkIns)[number]) => ({
-      id:            c.id,
-      date:          c.date,
-      weight:        c.weight,
-      sleepScore:    c.sleepScore,
-      fatigueScore:  c.fatigueScore,
-      loggedProtein: c.loggedProtein,
-      loggedCarbs:   c.loggedCarbs,
-      loggedFats:    c.loggedFats,
-      cycleAffected: c.cycleAffected,
-    }));
-
-    // The latest check-in (last in ascending-date order) powers the
-    // insight stat cards shown in the UI header.
-    const latest = row.checkIns[row.checkIns.length - 1];
-
-    // The immediately-preceding check-in — always present here (the < 2 guard
-    // above), though its reflection may be empty (coach-created / backfilled
-    // rows). Passed to the AI as tone-only context for a week-over-week
-    // qualitative read; the AI layer omits the comparison entirely when either
-    // reflection is blank, so nothing changes for a genuine single-week analysis.
-    const previous = row.checkIns[row.checkIns.length - 2];
-
-    // ---- 4. Run the deterministic engine ----------------------------------
-    const synthesis = analyzeClient(clientInput, checkInInputs);
-
-    // ---- 5. AI narrative layer — generate once, cache to aiSynthesis ------
-    // On first view: call Claude, save result. On subsequent views: read the
-    // saved result, skip the Claude call entirely. Cache is cleared whenever
-    // the check-in is edited (see updateCoachCheckIn action).
-    let aiOutput: AiCoachOutput | null = null;
-
-    // Parsed once — feeds the AI context, proposal validation, and rendering.
-    const coachQuestions = parseCoachQuestions(coach.questionnaire);
-    const clientAnswers  = parseAnswerSet(row.questionnaireAnswers);
-    // Per-coach dials that gate the PROMPT (not just the UI): showMacros omits
-    // macro/adherence language from coachSummary; draftClientMessage off drops
-    // the client message entirely. Defaults ⇒ byte-identical prompts.
-    const { showMacros, draftClientMessage, summaryStyle } = mergeCoachConfig(coach.config);
-
-    if (latest.aiSynthesis) {
-      try {
-        const cached = JSON.parse(latest.aiSynthesis) as Record<string, unknown>;
-        // clientMessage may be legitimately absent (draftClientMessage was off
-        // when this was cached); require only coachSummary to accept the cache.
-        if (typeof cached.coachSummary === 'string') {
-          aiOutput = {
-            coachSummary:  cached.coachSummary,
-            clientMessage: typeof cached.clientMessage === 'string' ? cached.clientMessage : '',
-            attention:     parseAttentionSignal(cached.attention),
-            // Older caches lack the key — parses to []. Resolution filtering
-            // below re-applies on every read (resolutions can grow after the
-            // cache was written).
-            profileUpdateProposals: parseProposals(cached.profileUpdateProposals),
-            // A cached analysis is, by definition, a past genuine success.
-            generated: true,
-          };
-        }
-      } catch (err) {
-        console.error('[checkin-analysis] malformed cached aiSynthesis for check-in', latest.id, '— regenerating', err);
-      }
-    }
-
-    if (!aiOutput) {
-      // Coach-recorded onboarding context — built AFTER the engine has run,
-      // from data the engine never sees, and passed alongside the reflections.
-      // Purge-on-delete: only answers to the coach's CURRENT questions are
-      // included. Empty string ⇒ the AI layer omits it entirely.
-      // Bracketed question ids are included ONLY when a profile-update
-      // proposal is possible (stored answers + this-week text) — the same
-      // gate generateCoachOutput derives internally — so ineligible prompts
-      // stay byte-identical.
-      const canPropose =
-        visibleAnswers(coachQuestions, clientAnswers).length > 0 &&
-        Boolean(latest.clientReflection.trim() || latest.changeNote?.trim());
-      const questionnaireContext = renderQuestionnaireContext(
-        coachQuestions,
-        clientAnswers,
-        canPropose,
-      );
-
-      // Pass this week's + last week's free-text reflections as tone-only context.
-      // The system prompt forbids either from overriding the Synthesis or safety
-      // logic, and enables a bounded week-over-week comparison only when both exist.
-      aiOutput = await generateCoachOutput(
-        clientInput, synthesis, latest.clientReflection, previous.clientReflection,
-        questionnaireContext,
-        // This week's coach-recorded change note — latest check-in's only, by
-        // design; older notes stay in history but never feed the AI.
-        latest.changeNote ?? undefined,
-        showMacros, draftClientMessage, summaryStyle,
-      );
-
-      // Cache ONLY a genuine success. generateCoachOutput never throws — on any
-      // failure (rate limit, timeout, bad JSON, missing key) it returns a safe
-      // fallback with generated=false. We key caching on `generated`, NOT on a
-      // non-empty clientMessage: with draftClientMessage off a SUCCESS has an
-      // empty message and must still cache, while a failure (also empty) must
-      // never persist "[AI unavailable]". The persisted JSON is an explicit
-      // subset (no `generated`), so the stored shape is unchanged from before
-      // this dial existed.
-      if (aiOutput.generated) {
-        await prisma.checkIn.update({
-          where: { id: latest.id },
-          data:  { aiSynthesis: JSON.stringify({
-            coachSummary:            aiOutput.coachSummary,
-            clientMessage:           aiOutput.clientMessage,
-            attention:               aiOutput.attention,
-            profileUpdateProposals:  aiOutput.profileUpdateProposals,
-          }) },
-        });
-      }
-    }
+    // ---- 3. Engine + AI ---------------------------------------------------
+    // Usually already done right after the check-in was sent (lib/analysis.ts),
+    // in which case this only reads the saved result. A first check-in has no
+    // weight trend yet, but its words are read like any other.
+    const { clientInput, latest, previous, synthesis, aiOutput } = await analyseClient(coach, row);
 
     // ---- 6. Merge the reflection attention flag into the coach's flag list --
     // appendAttentionFlag caps severity at 'warning' (see lib/attention-flag).
@@ -236,12 +105,12 @@ export async function GET(request: Request) {
     // handler will validate against.
     const profileProposals = filterValidProposals(
       aiOutput.profileUpdateProposals,
-      coachQuestions,
-      clientAnswers,
+      parseCoachQuestions(coach.questionnaire),
+      parseAnswerSet(row.questionnaireAnswers),
       parseResolutions(latest.proposalResolutions),
     );
 
-    const finalFlags = appendAttentionFlag(synthesis.flags, aiOutput?.attention);
+    const finalFlags = appendAttentionFlag(synthesis.flags, aiOutput.attention);
     const engineWarnings = synthesis.flags.filter((f) => f.severity === 'warning').length;
     const finalWarnings  = finalFlags.filter((f) => f.severity === 'warning').length;
     const responseSynthesis = {
@@ -259,6 +128,7 @@ export async function GET(request: Request) {
     return NextResponse.json({
       clientInput,
       latestCheckInId: latest.id,
+      revision: checkInRevision(latest),
       latestCheckIn: {
         date:             latest.date,
         weight:           latest.weight,
@@ -267,18 +137,14 @@ export async function GET(request: Request) {
         status:           latest.status,
         clientReflection: latest.clientReflection,
         changeNote:       latest.changeNote,
+        scores:           parseScores(latest.scores),
       },
-      // The immediately-preceding check-in's weight, so the UI can show the
-      // kg change across this one period. The engine consumes the previous
-      // weight to fit its trend line and then discards it — Synthesis exposes
-      // only `weight.latest` — so without this the browser cannot compute a
-      // since-last-check-in delta. Always present: the < 2 check-ins guard
-      // above means `previous` always exists.
-      previousWeight: previous.weight,
+      previousScores: parseScores(previous?.scores),
+      // null on a first check-in: there is nothing to compare with yet.
+      previousWeight: previous?.weight ?? null,
       // The FIRST check-in on file (earliest by date) — powers the all-time
       // "since first check-in" context line in the UI. Display-only: the
-      // engine never reads it and no verdict derives from it. Always present
-      // (the >= 2 guard above). checkIns[0] is earliest — the query orders
+      // engine never reads it and no verdict derives from it. checkIns[0] is earliest — the query orders
       // ascending with an id tie-break.
       firstCheckIn: {
         date:   row.checkIns[0].date,
@@ -287,6 +153,8 @@ export async function GET(request: Request) {
       synthesis: responseSynthesis,
       aiOutput,
       profileProposals,
+      // What this check-in was approved with before it was edited, if it was.
+      previousApproval: previousMessage(latest.previousApproval),
     });
 
   } catch (error) {
@@ -295,5 +163,16 @@ export async function GET(request: Request) {
       { error: 'Analysis pipeline failed.' },
       { status: 500 },
     );
+  }
+}
+
+/** The client message inside a kept approval, or null when there is none. */
+function previousMessage(previousApproval: string | null): string | null {
+  if (!previousApproval) return null;
+  try {
+    const { clientMessage } = JSON.parse(previousApproval) as { clientMessage?: unknown };
+    return typeof clientMessage === 'string' && clientMessage ? clientMessage : null;
+  } catch {
+    return null;
   }
 }

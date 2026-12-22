@@ -149,6 +149,16 @@ model CheckIn {
   // Column added to prod via prisma/add-proposal-tables.sql.
   proposalResolutions Json?
 
+  // The extra scores this coach asks for ({ stress: 7 }), see lib/scores.ts.
+  // null when none were asked. Never read by the engine.
+  scores        Json?
+
+  // The analysis and client message this check-in was last approved with, kept
+  // when an approved check-in is edited (which clears aiSynthesis). Shown to
+  // the coach so an approved message is never lost.
+  // Both columns: prisma/add-scores-and-previous-approval.sql, run it first.
+  previousApproval String?
+
   aiSynthesis   String?
   status        String   @default("Pending")
   cycleAffected Boolean  @default(false)

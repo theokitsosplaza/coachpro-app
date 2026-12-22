@@ -68,7 +68,7 @@ export function QuestionnaireForm({ clientId, clientName, questions, answerSet }
         <div className="rounded-2xl border border-hair bg-surface p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
           <p className="text-sm text-muted-2">
             You have no questionnaire questions defined. Add some in{" "}
-            <Link href="/settings" className="text-accent-lite hover:underline">Settings → AI Copilot</Link>{" "}
+            <Link href="/settings" className="text-accent-lite hover:underline">Settings → How you coach</Link>{" "}
             first.
           </p>
         </div>
@@ -86,7 +86,7 @@ export function QuestionnaireForm({ clientId, clientName, questions, answerSet }
             </h2>
             {questions.map((q) => {
               const name = `q_${q.id}`;
-              const prefill = prefillFor(q, answerSet);
+              const prefill = errors._values ? errors._values[name] ?? "" : prefillFor(q, answerSet);
               return (
                 <div key={q.id}>
                   <label htmlFor={name} className="block text-sm font-medium text-text mb-1.5">
@@ -94,6 +94,7 @@ export function QuestionnaireForm({ clientId, clientName, questions, answerSet }
                   </label>
                   {q.type === "select" ? (
                     <select
+                      key={prefill}
                       id={name} name={name} defaultValue={prefill}
                       disabled={isPending}
                       className={cn(inputBase, "cursor-pointer border-hair-2")}
@@ -106,8 +107,8 @@ export function QuestionnaireForm({ clientId, clientName, questions, answerSet }
                   ) : (
                     <input
                       id={name} name={name}
-                      type={q.type === "number" ? "number" : "text"}
-                      step={q.type === "number" ? "any" : undefined}
+                      type="text"
+                      inputMode={q.type === "number" ? "decimal" : undefined}
                       maxLength={MAX_ANSWER_LENGTH}
                       defaultValue={prefill}
                       disabled={isPending}

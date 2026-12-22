@@ -18,6 +18,7 @@ export type AttentionClient = {
   name: string;
   triage: "red" | "yellow";
   headline: string;
+  attention: string | null;
   daysSinceLastCheckIn: number | null;
 };
 
@@ -35,6 +36,7 @@ export type DashboardData = {
     status: "on_track" | "pending_review" | "action_needed";
   }[];
   checkInBars: { day: string; count: number; isToday: boolean }[];
+  setupDone: boolean;
 };
 
 // ── Internal types ────────────────────────────────────────────────────────────
@@ -46,6 +48,7 @@ type TriageItem = {
   urgency: TriageUrgency;
   name: string;
   detail: string;
+  fromTheirWords: boolean;
   href: string;
 };
 
@@ -76,7 +79,9 @@ function toTriageItem(ac: AttentionClient): TriageItem {
     id: ac.id,
     urgency: ac.triage === "red" ? "critical" : "warning",
     name: ac.name,
-    detail: ac.headline,
+    // What someone wrote says more than the verdict on their numbers.
+    detail: ac.attention ?? ac.headline,
+    fromTheirWords: ac.attention !== null,
     // Unchanged route — opens the client's review in the AI hub.
     href: `/ai-check-ins?clientId=${encodeURIComponent(ac.id)}`,
   };
@@ -137,7 +142,10 @@ function AttentionRow({ item }: { item: TriageItem }) {
       </div>
       <div className="min-w-0 flex-1">
         <p className="truncate text-[14.5px] font-bold text-text">{item.name}</p>
-        <p className="truncate text-[13px] text-muted-1">{item.detail}</p>
+        <p className={cn("text-[13px]", item.fromTheirWords ? "line-clamp-2 text-text" : "truncate text-muted-1")}>
+          {item.fromTheirWords && <span className="font-bold text-amber">From what they wrote: </span>}
+          {item.detail}
+        </p>
       </div>
       <span className="inline-flex shrink-0 items-center gap-1.5 rounded-[9px] border border-[color-mix(in_oklab,var(--accent)_30%,transparent)] bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] px-3 py-2 text-[12.5px] font-bold text-accent-lite">
         Review<ChevronRight className="h-3 w-3" strokeWidth={2.4} />
@@ -178,7 +186,7 @@ const PANEL_TITLE = "text-[11px] font-semibold uppercase tracking-[0.1em] text-[
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export function DashboardClient({ data, showMacros }: { data: DashboardData; showMacros: boolean }) {
-  const { coachName, totalClients, attentionClients, onTrackCount, noDataCount, macroCompliancePct, recentCheckIns, checkInBars } = data;
+  const { coachName, totalClients, attentionClients, onTrackCount, noDataCount, macroCompliancePct, recentCheckIns, checkInBars, setupDone } = data;
 
   const triageItems         = attentionClients.map(toTriageItem);
   const redCount            = attentionClients.filter((c) => c.triage === "red").length;
@@ -201,11 +209,6 @@ export function DashboardClient({ data, showMacros }: { data: DashboardData; sho
               </h1>
               <div className="mt-2 flex flex-wrap items-center gap-3 text-[13.5px] text-muted-1">
                 <span suppressHydrationWarning>{formatDate()}</span>
-                <span className="h-[3px] w-[3px] rounded-full bg-[#3B424C]" />
-                <span className="flex items-center gap-1.5 text-green">
-                  <span className="h-[7px] w-[7px] animate-pulse rounded-full bg-green shadow-[0_0_0_3px_color-mix(in_oklab,var(--green)_22%,transparent)]" />
-                  Platform live
-                </span>
                 {/* The "needs attention" count lives in the stat card (the number)
                     and the panel (who) — the header echo was dropped as redundant. */}
               </div>
@@ -214,6 +217,21 @@ export function DashboardClient({ data, showMacros }: { data: DashboardData; sho
               <Plus className="h-4 w-4" strokeWidth={2.2} />Add client
             </Link>
           </div>
+
+          {!setupDone && (
+            <Link
+              href="/setup"
+              className="mb-6 flex items-center gap-4 rounded-2xl border border-[color-mix(in_oklab,var(--accent)_30%,transparent)] bg-[color-mix(in_oklab,var(--accent)_10%,transparent)] px-5 py-4 transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block text-[14.5px] font-bold text-text">Set up Vimafy for how you coach</span>
+                <span className="mt-0.5 block text-[13px] text-muted-1">
+                  Nutrition or training only, what to ask every week, who writes the replies. About a minute.
+                </span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-accent-lite" strokeWidth={2.4} />
+            </Link>
+          )}
 
           {/* Stat cards. The macro-compliance tile is a per-coach presentation
               dial (showMacros); when off the grid collapses to two columns. */}
@@ -232,7 +250,7 @@ export function DashboardClient({ data, showMacros }: { data: DashboardData; sho
               eyebrow={attentionEyebrow}
               label="Needs attention"
               value={needsAttentionCount.toString()}
-              cap="flagged by engine"
+              cap={needsAttentionCount === 1 ? "client" : "clients"}
             />
             {showMacros && (
               <StatCard
@@ -247,10 +265,10 @@ export function DashboardClient({ data, showMacros }: { data: DashboardData; sho
           </div>
 
           {/* Main two-column body */}
-          <div className="grid items-start gap-4 lg:grid-cols-[1.65fr_1fr]">
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.65fr_1fr]">
 
             {/* LEFT: Requires attention */}
-            <section aria-labelledby="triage-heading" className={cn(PANEL, "p-[22px]")}>
+            <section aria-labelledby="triage-heading" className={cn(PANEL, "min-w-0 p-[22px]")}>
               <div className="flex items-center justify-between gap-2.5">
                 <h2 id="triage-heading" className={cn(PANEL_TITLE, "flex items-center gap-2.5")}>
                   <AlertTriangle className="h-4 w-4 text-amber" strokeWidth={2} />
@@ -294,7 +312,7 @@ export function DashboardClient({ data, showMacros }: { data: DashboardData; sho
             </section>
 
             {/* RIGHT: Recent check-ins + weekly activity */}
-            <aside className="flex flex-col gap-4">
+            <aside className="flex min-w-0 flex-col gap-4">
 
               <div className={cn(PANEL, "p-5")}>
                 <div className="mb-4 flex items-center justify-between gap-2.5">

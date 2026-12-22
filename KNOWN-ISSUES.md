@@ -1,37 +1,24 @@
 # Known issues
 
-Recorded, deliberately not yet fixed. Remove entries when resolved.
+Take an entry out when it is fixed.
 
-## Clearing a weekly change note has no confirm guard
+## The production database has a table the code does not know
 
-**Recorded:** 2026-07-23 · **Status:** RESOLVED BY DESIGN 2026-07-23 (part 3)
+A `CoachConfig` table is left over from an old branch. `prisma db push` on
+production would offer to drop it, so changes there go through the `.sql` files
+in `prisma/` instead. Never accept data loss on production.
 
-The coach edit form's "Did anything change this week?" note
-(`CheckIn.changeNote`) can be cleared with no confirmation. The feared risk —
-that clearing a note would orphan a pending proposal's provenance once
-AI-proposed profile updates shipped — was closed structurally instead of with
-a guard: the `QuestionnaireChange` audit table snapshots the **evidence
-quote**, label, old/new values, and check-in date on every accepted proposal,
-so the audit trail is fully self-contained and survives note clearing,
-question edits, and even check-in deletion. Pending (unaccepted) proposals
-regenerate from the analysis or resolve via `proposalResolutions`; a cleared
-note simply means the next regeneration has less context — the coach's own
-choice. No guard needed.
+## Resending an invite to a client
 
-## Editing an approved check-in destroys the approved AI client message (data loss)
+The first invite works. The link in a resent one goes through a sign-in flow that
+the callback page cannot finish. Until it is fixed, tell the client to open
+`/portal/login` and ask for a code.
 
-**Recorded:** 2026-07-23 · **Status:** open, out of scope of the delete/date-edit work that recorded it
+## Invite emails carry one brand for every coach
 
-`updateCoachCheckIn` (`app/(coach)/clients/[id]/check-in/[checkInId]/edit/actions.ts`)
-nulls `aiSynthesis` unconditionally on every save and resets an Approved
-check-in to Pending. For a Pending row that is exactly right — the cache must
-regenerate. But for an **Approved** row, `aiSynthesis` holds the approved
-snapshot written at approval time (`app/api/checkin-approve/route.ts`),
-including the client-facing message the coach may have edited and already sent.
-A coach who edits an approved check-in — even only to fix a typo'd weight or
-redate it — silently and irreversibly loses that approved text.
+They are templates in the Supabase dashboard, not in this repo. Give them neutral
+text before a second coach invites real clients.
 
-Possible directions when this is picked up: preserve the approved snapshot in a
-separate column; require an explicit "un-approve" step with a warning before an
-approved row becomes editable; or show the about-to-be-lost message in the edit
-form's approved-row warning banner.
+## The attention flag has not been measured
+
+See the README. The tests cover the code around the AI, not its judgement.

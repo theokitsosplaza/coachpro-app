@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { forgetReadings } from '@/lib/analysis';
 import { createClient } from '@/lib/supabase/server';
-import { CHECK_IN_STATUS } from '@/lib/check-in-status';
 import {
   parseCoachQuestions,
   parseAnswerSet,
@@ -201,10 +201,7 @@ export async function POST(request: Request) {
       // An accepted answer changes the AI's background context — clear the
       // client's non-approved caches so pending analyses regenerate with it
       // (the established answers-write rule). Approved history stays frozen.
-      prisma.checkIn.updateMany({
-        where: { clientId: checkIn.client.id, status: { not: CHECK_IN_STATUS.Approved } },
-        data:  { aiSynthesis: null },
-      }),
+      ...forgetReadings({ id: checkIn.client.id }),
     ]);
 
     return NextResponse.json({ success: true });

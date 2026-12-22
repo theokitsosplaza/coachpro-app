@@ -1,6 +1,6 @@
 import { Skeleton } from "@/components/ui/skeleton";
 
-// Shared VitaeForce portal loading skeleton. Used in BOTH portal loading
+// Shared portal loading skeleton. Used in BOTH portal loading
 // fallbacks so they stay identical:
 //   - app/portal/loading.tsx  (the portal segment's loading fallback), and
 //   - app/loading.tsx         (the root fallback, on its /portal branch).
@@ -12,20 +12,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 // so an inner <Suspense> can't shield it on a hard navigation either), so the
 // portal's suspension bubbles all the way up to the root app/loading.tsx. That
 // root fallback therefore branches on the pathname and renders THIS skeleton for
-// /portal — so a VitaeForce loading state, never the coach sidebar, shows on the
-// white-labeled client portal.
+// /portal — so a portal loading state, never the coach sidebar, shows to clients.
 //
-// It mirrors the real portal chrome (static VitaeForce header + a skeleton where
-// the client name goes) so the header does not shift when the real content
+// It mirrors the real portal chrome (a header with skeletons where the
+// coach's and client's names go) so the header does not shift when the real content
 // swaps in, and it never renders any coach-app UI.
 export function PortalSkeleton() {
   return (
     <div className="min-h-screen bg-bg">
       {/* Mirrors the real header in app/portal/(protected)/layout.tsx */}
       <header className="sticky top-0 z-10 flex h-14 items-center justify-between border-b border-border bg-surface-1 px-4 sm:px-6">
-        <span className="font-display text-sm font-semibold text-foreground">
-          VitaeForce
-        </span>
+        <Skeleton className="h-4 w-28" />
         <div className="flex items-center gap-3">
           <Skeleton className="h-4 w-24" />
           <Skeleton className="h-7 w-7 rounded-md" />

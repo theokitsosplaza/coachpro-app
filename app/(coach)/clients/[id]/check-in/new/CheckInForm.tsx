@@ -4,7 +4,8 @@ import { useActionState } from "react";
 import Link from "next/link";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { createCheckIn } from "../actions";
-import type { CheckInFormErrors } from "@/lib/check-in-validation";
+import { MAX_REFLECTION_LENGTH, type CheckInFormErrors } from "@/lib/check-in-validation";
+import { SCORES, type ScoreKey, type Scores } from "@/lib/scores";
 import { buttonClass } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -15,6 +16,7 @@ type LastCheckIn = {
   loggedFats: number
   sleepScore: number
   fatigueScore: number
+  scores: Scores
 } | null
 
 type Props = {
@@ -25,6 +27,9 @@ type Props = {
   // absent/unfilled default is true so pre-questionnaire clients see the
   // control exactly as before.
   showCycleFlag: boolean
+  // From the coach's settings: food on the form or not, and the extra scores.
+  nutrition: boolean
+  scores: ScoreKey[]
 }
 
 function FieldError({ msg }: { msg?: string }) {
@@ -49,12 +54,17 @@ function toDayInputValue(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }: Props) {
+export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag, nutrition, scores }: Props) {
   const boundAction = createCheckIn.bind(null, clientId);
   const [errors, action, isPending] = useActionState<CheckInFormErrors, FormData>(
     boundAction,
     {},
   );
+
+  // React resets the form after a server action. What was typed comes back with
+  // the errors, so a mistake in one field never costs the others.
+  const typed = (name: string, initial: string | number | undefined) =>
+    errors._values ? errors._values[name] ?? "" : String(initial ?? "");
 
   return (
     <div className="mx-auto max-w-2xl px-6 py-8">
@@ -101,7 +111,7 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
             <input
               id="date" name="date" type="date"
               min="2020-01-01" max={toDayInputValue(new Date())}
-              defaultValue={toDayInputValue(new Date())}
+              defaultValue={typed("date", toDayInputValue(new Date()))}
               disabled={isPending}
               className={cn(inputBase, "border-hair-2", errors.date && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
             />
@@ -119,9 +129,9 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
               Weight (kg) <span className="text-red">*</span>
             </label>
             <input
-              id="weight" name="weight" type="number" step="0.1" min="30" max="300"
+              id="weight" name="weight" type="text" inputMode="decimal"
               placeholder="e.g. 72.4"
-              defaultValue={lastCheckIn?.weight ?? ""}
+              defaultValue={typed("weight", lastCheckIn?.weight)}
               disabled={isPending}
               className={cn(inputBase, "border-hair-2", errors.weight && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
             />
@@ -130,6 +140,7 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
         </div>
 
         {/* ── Nutrition Log ─────────────────────────────────────── */}
+        {nutrition && (
         <div className="rounded-2xl border border-hair bg-surface p-6 space-y-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
           <div>
             <h2 className="text-[11px] font-semibold uppercase tracking-[0.1em] text-muted-1">
@@ -150,9 +161,9 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
                   {label} <span className="text-red">*</span>
                 </label>
                 <input
-                  id={id} name={id} type="number" min="0" max="1000"
+                  id={id} name={id} type="text" inputMode="numeric"
                   placeholder="0"
-                  defaultValue={defaultVal ?? ""}
+                  defaultValue={typed(id, defaultVal)}
                   disabled={isPending}
                   className={cn(inputBase, "border-hair-2", error && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
                 />
@@ -161,6 +172,7 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
             ))}
           </div>
         </div>
+        )}
 
         {/* ── Wellbeing ─────────────────────────────────────────── */}
         <div className="rounded-2xl border border-hair bg-surface p-6 space-y-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
@@ -178,9 +190,9 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
                 Sleep Quality <span className="text-red">*</span>
               </label>
               <input
-                id="sleepScore" name="sleepScore" type="number" min="1" max="10" step="1"
+                id="sleepScore" name="sleepScore" type="text" inputMode="numeric"
                 placeholder="1–10"
-                defaultValue={lastCheckIn?.sleepScore ?? ""}
+                defaultValue={typed("sleepScore", lastCheckIn?.sleepScore)}
                 disabled={isPending}
                 className={cn(inputBase, "border-hair-2", errors.sleepScore && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
               />
@@ -192,15 +204,30 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
                 Fatigue Level <span className="text-red">*</span>
               </label>
               <input
-                id="fatigueScore" name="fatigueScore" type="number" min="1" max="10" step="1"
+                id="fatigueScore" name="fatigueScore" type="text" inputMode="numeric"
                 placeholder="1–10"
-                defaultValue={lastCheckIn?.fatigueScore ?? ""}
+                defaultValue={typed("fatigueScore", lastCheckIn?.fatigueScore)}
                 disabled={isPending}
                 className={cn(inputBase, "border-hair-2", errors.fatigueScore && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
               />
               <p className="mt-1 text-xs text-muted-2">1 = fresh · 10 = exhausted</p>
               <FieldError msg={errors.fatigueScore} />
             </div>
+            {scores.map((key) => (
+              <div key={key}>
+                <label htmlFor={`score-${key}`} className="block text-sm font-medium text-text mb-1.5">
+                  {SCORES[key].label}
+                </label>
+                <input
+                  id={`score-${key}`} name={`score-${key}`} type="text" inputMode="numeric"
+                  defaultValue={typed(`score-${key}`, lastCheckIn?.scores[key])}
+                  disabled={isPending}
+                  className={cn(inputBase, "border-hair-2", errors.scores?.[key] && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
+                />
+                <p className="mt-1 text-xs text-muted-2">{SCORES[key].scale}</p>
+                <FieldError msg={errors.scores?.[key]} />
+              </div>
+            ))}
           </div>
         </div>
 
@@ -222,6 +249,8 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
             </label>
             <textarea
               id="clientReflection" name="clientReflection" rows={6}
+              maxLength={MAX_REFLECTION_LENGTH}
+              defaultValue={typed("clientReflection", "")}
               placeholder="e.g. their WhatsApp message or what they told you in person — in their words, not yours."
               disabled={isPending}
               className={cn(textareaBase, "border-hair-2", errors.clientReflection && "border-red focus:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
@@ -231,7 +260,7 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
         </div>
 
         {/* ── Change this week (optional — collapsed, zero friction) ── */}
-        <details className="group rounded-2xl border border-hair bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+        <details open={Boolean(errors._values?.changeNote)} className="group rounded-2xl border border-hair bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
           <summary className="flex cursor-pointer list-none items-center justify-between px-6 py-4 [&::-webkit-details-marker]:hidden">
             <span className="text-sm font-medium text-muted-2 group-open:text-text transition-colors">
               Did anything change this week?{" "}
@@ -247,6 +276,7 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
             </p>
             <textarea
               id="changeNote" name="changeNote" rows={3} maxLength={500}
+              defaultValue={typed("changeNote", "")}
               placeholder="e.g. Started a new warehouse job — on his feet 10 hours a day. Stopped creatine."
               disabled={isPending}
               className={cn(textareaBase, "border-hair-2", errors.changeNote && "border-red focus:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
@@ -262,6 +292,7 @@ export function CheckInForm({ clientId, clientName, lastCheckIn, showCycleFlag }
               type="checkbox"
               name="cycleAffected"
               value="on"
+              defaultChecked={errors._values?.cycleAffected === "on"}
               disabled={isPending}
               className="mt-0.5 h-4 w-4 cursor-pointer rounded accent-[var(--accent)]"
             />

@@ -8,6 +8,7 @@ import { verifyCoachSession } from '@/lib/dal';
 import { mergeCoachConfig } from '@/lib/coach-config';
 import { CHECK_IN_STATUS } from '@/lib/check-in-status';
 import { parseAttentionSignal } from '@/lib/attention-flag';
+import { savedAttention } from '@/lib/roster';
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/);
@@ -71,6 +72,8 @@ export default async function AICheckInsPage() {
         initials:    initials(c.name),
         submittedAt: latest ? latest.date.toISOString() : null,
         status:       (latest?.status ?? 'none') as QueueClientData['status'],
+        needsLook:    latest?.status === CHECK_IN_STATUS.Pending && savedAttention(latest.aiSynthesis) !== null,
+        unread:       latest?.status === CHECK_IN_STATUS.Pending && !latest.aiSynthesis,
         savedAnalysis,
       };
     }).sort((a, b) => {
@@ -79,6 +82,8 @@ export default async function AICheckInsPage() {
         s === CHECK_IN_STATUS.Pending ? 0 : s === CHECK_IN_STATUS.Approved ? 1 : 2;
       const diff = rank(a.status) - rank(b.status);
       if (diff !== 0) return diff;
+      // What someone wrote comes before how long it has been waiting.
+      if (a.needsLook !== b.needsLook) return a.needsLook ? -1 : 1;
       // Within pending: oldest first so nothing waits too long
       // Within approved: newest first (most recently handled)
       // Within none: no submittedAt — DB name order (asc) preserved as tiebreaker

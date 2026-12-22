@@ -4,6 +4,9 @@ import { verifyCoachSession } from '@/lib/dal'
 import { parseCoachQuestions, parseAnswerSet } from '@/lib/questionnaire'
 import { QuestionnaireForm } from './QuestionnaireForm'
 
+// Saving reads the latest check-in again after the response.
+export const maxDuration = 60
+
 export default async function ClientQuestionnairePage({
   params,
 }: {

@@ -35,6 +35,10 @@ export interface ClientInput {
   // engine's math — carried here so the narrative layer (lib/ai-coach.ts) can
   // pick client-facing fallback copy. Optional: absent/unknown ⇒ default.
   language?: string;
+  // False when this coach does not work with nutrition. The engine then reads
+  // weight, sleep and fatigue only: no adherence, no protein flag, no macros.
+  // Absent means true. A client with no targets set counts as false too.
+  tracksNutrition?: boolean;
 }
 
 export interface CheckInInput {
@@ -123,6 +127,12 @@ export const ENGINE_CONFIG = {
   // stable trend while honouring the "never react to a single day" principle.
   trendWindowDays: 28,
   minCheckInsForTrend: 2,
+  // Two weigh-ins a day apart turn normal water weight into "-7% per week" and
+  // would fire the rapid-loss brake, so a trend needs at least this many days.
+  minTrendSpanDays: 5,
+  // When those 28 days hold too little, look this far back from the latest
+  // check-in instead. Not further: last year's weights are not this client's trend.
+  fallbackWindowDays: 84,
   flatThresholdPctPerWeek: 0.15, // |rate| below this counts as "flat"
 
   // --- Weight velocity, in % of bodyweight per week ---
@@ -144,6 +154,9 @@ export const ENGINE_CONFIG = {
   roundMacrosTo: 5, // round proposed grams to nearest 5g
   floorFats: 40, // never propose fats below this (hormonal health)
   floorCarbs: 50, // never propose carbs below this
+  // Never propose fewer calories than this. A stall this low is a question for
+  // the coach (or a dietitian), not another cut. Tune with real coaches.
+  floorKcal: 1200,
 
   // --- Wellbeing attention thresholds (single-week, absolute) ---
   // Soft signals that sit BELOW the hard safety brakes: they flag a client for a
@@ -159,6 +172,11 @@ export const ENGINE_CONFIG = {
   // --- HARD SAFETY BRAKES (the AI can never override these) ---
   safety: {
     rapidLossRatePerWeek: 1.5, // % bodyweight/week -> too fast
+    // One sudden drop between the last two check-ins. The trend smooths it out
+    // (80, 80, 80, 76.5 reads as 1.3% a week), or can't be read at all yet.
+    // Day-to-day water moves weight by 1 to 2%, so 3% is more than that.
+    suddenDropPct: 3,
+    suddenDropWithinDays: 10,
     sleepCollapseAtOrBelow: 4, // sleepScore at or under this
     sleepCollapseConsecutive: 2, // for this many consecutive check-ins
   },
@@ -207,6 +225,7 @@ function weightRatePerWeekPct(checkins: CheckInInput[]): number | null {
     den += (xs[i] - meanX) ** 2;
   }
   if (den === 0) return null;
+  if (xs[n - 1] - xs[0] < ENGINE_CONFIG.minTrendSpanDays) return null;
   const slopePerDay = num / den; // kg/day
   if (meanY === 0) return null;
   return ((slopePerDay * 7) / meanY) * 100; // %/week
@@ -225,8 +244,19 @@ function macroKcal(p: number, c: number, f: number): number {
   return p * 4 + c * 4 + f * 9;
 }
 
-function computeAdherence(client: ClientInput, checkins: CheckInInput[]): Synthesis['adherence'] {
-  if (!checkins.length) {
+/** Whether adherence can mean anything for this client: the coach works with
+ *  nutrition and there is a target to compare against. */
+export function tracksNutrition(client: ClientInput): boolean {
+  return (
+    client.tracksNutrition !== false &&
+    macroKcal(client.targetProtein, client.targetCarbs, client.targetFats) > 0
+  );
+}
+
+function computeAdherence(client: ClientInput, allCheckins: CheckInInput[]): Synthesis['adherence'] {
+  // All zeros means food was not logged that week, not that nothing was eaten.
+  const checkins = allCheckins.filter((c) => c.loggedProtein + c.loggedCarbs + c.loggedFats > 0);
+  if (!checkins.length || !tracksNutrition(client)) {
     return { calorieRatio: 1, proteinRatio: 1, carbRatio: 1, fatRatio: 1, status: 'unknown' };
   }
   const n = checkins.length;
@@ -258,9 +288,19 @@ function computeAdherence(client: ClientInput, checkins: CheckInInput[]): Synthe
 // 5. HARD SAFETY BRAKES  (always evaluated; cannot be overridden downstream)
 // ===========================================================================
 
+/** % lost between the last two check-ins, when they are close enough to compare; otherwise null. */
+function suddenDrop(checkins: CheckInInput[]): { pct: number; days: number } | null {
+  if (checkins.length < 2) return null;
+  const [before, last] = checkins.slice(-2);
+  const days = (toDate(last.date).getTime() - toDate(before.date).getTime()) / 86_400_000;
+  if (before.weight <= 0 || days > ENGINE_CONFIG.safety.suddenDropWithinDays) return null;
+  return { pct: ((before.weight - last.weight) / before.weight) * 100, days: Math.max(1, Math.round(days)) };
+}
+
 function safetyBrakes(checkins: CheckInInput[], ratePct: number | null): Flag[] {
   const flags: Flag[] = [];
   const s = ENGINE_CONFIG.safety;
+  const drop = suddenDrop(checkins);
 
   // (1) Rapid weight loss
   if (ratePct !== null && ratePct < 0 && Math.abs(ratePct) > s.rapidLossRatePerWeek) {
@@ -272,6 +312,17 @@ function safetyBrakes(checkins: CheckInInput[], ratePct: number | null): Flag[] 
         `Trend is about ${Math.abs(ratePct).toFixed(1)}% of bodyweight per week, ` +
         `above the ${s.rapidLossRatePerWeek}% safe ceiling. Check for under-eating, ` +
         `excessive cardio, or illness before any further deficit.`,
+      suggestedAction: 'review',
+    });
+  } else if (drop && drop.pct >= s.suddenDropPct) {
+    flags.push({
+      code: 'SAFETY_RAPID_LOSS',
+      severity: 'safety',
+      title: 'Sudden weight drop',
+      detail:
+        `Down ${drop.pct.toFixed(1)}% of bodyweight in ${drop.days} ${drop.days === 1 ? 'day' : 'days'}, ` +
+        `more than normal water changes. Check that the number was typed right, then for illness, ` +
+        `dehydration or under-eating.`,
       suggestedAction: 'review',
     });
   }
@@ -321,9 +372,8 @@ function fatigueFlag(checkins: CheckInInput[]): Flag | null {
       title: 'Fatigue climbing',
       detail:
         `Reported fatigue rose ~${delta.toFixed(1)} points over the last two check-ins. ` +
-        `Consider a deload or a cut in training volume. (Even stronger signal if ` +
-        `the weights on the bar are also dropping — wire that in once workout data ` +
-        `is structured.)`,
+        `Consider a deload or a cut in training volume, more so if the weights on ` +
+        `the bar are dropping too.`,
       suggestedAction: 'deload',
     };
   }
@@ -369,8 +419,8 @@ function fatigueHighFlag(latest: CheckInInput | null): Flag | null {
     title: 'High fatigue reported',
     detail:
       `Client reported fatigue at ${latest.fatigueScore}/10 this week, at or above the ` +
-      `${threshold}/10 attention line. Weigh recovery and training load before any ` +
-      `macro change.`,
+      `${threshold}/10 attention line. Weigh recovery and training load before ` +
+      `changing the plan.`,
     suggestedAction: 'hold',
   };
 }
@@ -383,16 +433,23 @@ function kcal(m: MacroSet): number {
   return m.protein * 4 + m.carbs * 4 + m.fats * 9;
 }
 
-/** Reduce intake by pct, holding protein, trimming carbs (60%) and fats (40%). */
-function reduceMacros(target: MacroSet, pct: number): MacroSet {
+/**
+ * Reduce intake by pct, holding protein, trimming carbs (60%) and fats (40%).
+ * null when there is no safe cut left: the floors above are reached.
+ */
+function reduceMacros(target: MacroSet, pct: number): MacroSet | null {
   const deltaKcal = kcal(target) * pct;
   const carbCut = (deltaKcal * 0.6) / 4;
   const fatCut = (deltaKcal * 0.4) / 9;
-  return {
+  // A target already under a floor stays where it is: the floor must never raise it.
+  const cut = (grams: number, by: number, floor: number) =>
+    Math.min(grams, Math.max(floor, round(grams - by, ENGINE_CONFIG.roundMacrosTo)));
+  const reduced = {
     protein: target.protein, // protein is protected on a cut
-    carbs: Math.max(ENGINE_CONFIG.floorCarbs, round(target.carbs - carbCut, ENGINE_CONFIG.roundMacrosTo)),
-    fats: Math.max(ENGINE_CONFIG.floorFats, round(target.fats - fatCut, ENGINE_CONFIG.roundMacrosTo)),
+    carbs: cut(target.carbs, carbCut, ENGINE_CONFIG.floorCarbs),
+    fats: cut(target.fats, fatCut, ENGINE_CONFIG.floorFats),
   };
+  return kcal(reduced) < kcal(target) && kcal(reduced) >= ENGINE_CONFIG.floorKcal ? reduced : null;
 }
 
 /** Increase intake by pct, adding mostly to carbs (the cheap training fuel). */
@@ -432,20 +489,35 @@ export function rationaleForFinalWarnings(
     : engineRationale;
 }
 
+const NO_INTAKE_STALL =
+  'There is no food log to explain it, so the cause is open. Check training, daily ' +
+  'steps, sleep, stress and how the week really went before changing anything.';
+
 // ===========================================================================
 // 8. MAIN ENTRY POINT
 // ===========================================================================
 
-export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]): Synthesis {
-  const asOf = new Date();
+export function analyzeClient(
+  client: ClientInput,
+  allCheckins: CheckInInput[],
+  asOf: Date = new Date(),
+): Synthesis {
   const sorted = sortByDate(allCheckins);
 
   // Keep only check-ins inside the trend window.
-  const cutoff = Date.now() - ENGINE_CONFIG.trendWindowDays * 86_400_000;
-  const windowed = sorted.filter((c) => toDate(c.date).getTime() >= cutoff);
-  const used = windowed.length >= ENGINE_CONFIG.minCheckInsForTrend ? windowed : sorted;
-
   const latest = sorted.length ? sorted[sorted.length - 1] : null;
+  const latestAt = latest ? toDate(latest.date).getTime() : 0;
+  const cutoff = asOf.getTime() - ENGINE_CONFIG.trendWindowDays * 86_400_000;
+  const windowed = sorted.filter((c) => toDate(c.date).getTime() >= cutoff);
+  // One recent check-in, or two a few days apart, say nothing yet: then look
+  // further back, or a client returning after a break would have no trend.
+  const span = windowed.length
+    ? (toDate(windowed[windowed.length - 1].date).getTime() - toDate(windowed[0].date).getTime()) / 86_400_000
+    : 0;
+  const used =
+    windowed.length >= ENGINE_CONFIG.minCheckInsForTrend && span >= ENGINE_CONFIG.minTrendSpanDays
+      ? windowed
+      : sorted.filter((c) => toDate(c.date).getTime() >= latestAt - ENGINE_CONFIG.fallbackWindowDays * 86_400_000);
   const target: MacroSet = {
     protein: client.targetProtein,
     carbs: client.targetCarbs,
@@ -455,6 +527,8 @@ export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]):
   const goal = normalizeGoal(client.goal);
   const ratePct = weightRatePerWeekPct(used);
   const adherence = computeAdherence(client, used);
+  const nutrition = tracksNutrition(client);
+  const plan = nutrition ? 'macros' : 'the plan';
 
   const flags: Flag[] = [];
   const dataWarnings: string[] = [];
@@ -463,8 +537,11 @@ export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]):
   const sufficient = used.length >= ENGINE_CONFIG.minCheckInsForTrend && ratePct !== null;
   if (!sufficient) {
     dataWarnings.push(
-      `Only ${sorted.length} check-in(s) on file. Need at least ` +
-        `${ENGINE_CONFIG.minCheckInsForTrend} to read a real trend.`
+      used.length < ENGINE_CONFIG.minCheckInsForTrend
+        ? `Only ${used.length} recent check-in(s). Need at least ` +
+          `${ENGINE_CONFIG.minCheckInsForTrend} to read a real trend.`
+        : `The check-ins are less than ${ENGINE_CONFIG.minTrendSpanDays} days apart, ` +
+          `too close together to read a weight trend.`
     );
   }
   if (goal === null) {
@@ -480,7 +557,7 @@ export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]):
   let vsGoal = 'Not enough data to read a trend yet.';
   let proposedMacros: MacroSet | null = null;
   let primaryAction: Action = sufficient ? 'hold' : 'await_data';
-  let headline = 'On track — hold and keep monitoring.';
+  let headline = sufficient ? 'On track — hold and keep monitoring.' : 'No weight trend yet — read the check-in itself.';
   let rationale = '';
 
   if (sufficient && ratePct !== null) {
@@ -498,7 +575,7 @@ export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]):
       vsGoal = 'Weight may be cycle-affected this week — holding the plan.';
       primaryAction = 'hold';
       headline =
-        "Weight may be cycle-affected this week — holding the plan; don't adjust macros on " +
+        `Weight may be cycle-affected this week — holding the plan; don't adjust ${nutrition ? 'macros ' : ''}on ` +
         "this week's scale alone. Coach to use judgement.";
       rationale =
         'Coach flagged potential cycle-related weight fluctuation. Hormonal water retention ' +
@@ -516,12 +593,39 @@ export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]):
     } else if (goal === 'fat_loss') {
       const cfg = ENGINE_CONFIG.fatLoss;
       const calPct = Math.round(adherence.calorieRatio * 100);
-      if (lossRate >= cfg.idealMin && lossRate <= cfg.idealMax) {
+      // Rounded as it is shown, so nobody reads "1.0%, above the 1% target".
+      if (Number(lossRate.toFixed(1)) > cfg.idealMax) {
+        vsGoal = `Losing ${lossRate.toFixed(1)}%/wk — faster than the ${cfg.idealMin}-${cfg.idealMax}% target.`;
+        headline = 'Losing faster than planned — check recovery before holding course.';
+        rationale =
+          `Above ${cfg.idealMax}%/wk costs muscle and is hard to keep up. Look at energy, sleep and ` +
+          `training performance, and at whether the client is doing more than the plan asks.`;
+        flags.push({
+          code: 'LOSS_TOO_FAST',
+          severity: 'warning',
+          title: 'Losing faster than planned',
+          detail: rationale,
+          suggestedAction: 'hold',
+        });
+      } else if (lossRate >= cfg.idealMin) {
         vsGoal = `Losing ${lossRate.toFixed(1)}%/wk — right in the target band.`;
-        headline = 'Fat loss on track — hold macros.';
+        headline = `Fat loss on track — hold ${plan}.`;
       } else if (lossRate < cfg.stallBelow) {
         // Stalled. The key fork: metabolism, or was the plan not followed?
-        if (adherence.status === 'over') {
+        if (adherence.status === 'unknown') {
+          // No food data to explain the stall, so say what the scale shows and
+          // leave the cause open. Never a macro proposal from here.
+          vsGoal = `Loss stalled (${lossRate.toFixed(1)}%/wk).`;
+          headline = 'Weight loss has stalled — find out why before changing the plan.';
+          rationale = NO_INTAKE_STALL;
+          flags.push({
+            code: 'WEIGHT_STALLED',
+            severity: 'warning',
+            title: 'Weight loss has stalled',
+            detail: rationale,
+            suggestedAction: 'hold',
+          });
+        } else if (adherence.status === 'over') {
           vsGoal = `Loss stalled (${lossRate.toFixed(1)}%/wk); intake ~${calPct}% of target.`;
           primaryAction = 'address_adherence';
           headline = 'Stall is adherence, not metabolism — intake is above plan.';
@@ -537,19 +641,24 @@ export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]):
           });
         } else if (adherence.status === 'on_plan') {
           vsGoal = `Loss stalled (${lossRate.toFixed(1)}%/wk) with good adherence.`;
-          primaryAction = 'adjust_macros';
           proposedMacros = reduceMacros(target, ENGINE_CONFIG.cutAdjustPct);
-          headline = `Genuine plateau — trim intake ~${Math.round(ENGINE_CONFIG.cutAdjustPct * 100)}%.`;
-          rationale =
-            `Plan is being followed but the scale trend is flat, so a small calorie ` +
-            `reduction (carbs/fats, protein held) is warranted. A diet break is the ` +
-            `alternative if the client is fatigued or has been dieting a long time.`;
+          primaryAction = proposedMacros ? 'adjust_macros' : 'review';
+          headline = proposedMacros
+            ? `Genuine plateau — trim intake ~${Math.round(ENGINE_CONFIG.cutAdjustPct * 100)}%.`
+            : "Genuine plateau, but intake is already low — don't cut further.";
+          rationale = proposedMacros
+            ? `Plan is being followed but the scale trend is flat, so a small calorie ` +
+              `reduction (carbs/fats, protein held) is warranted. A diet break is the ` +
+              `alternative if the client is fatigued or has been dieting a long time.`
+            : `Plan is being followed and the scale trend is flat, but there is no safe cut left ` +
+              `(under ${ENGINE_CONFIG.floorKcal} kcal, or carbs and fats at their minimum). Look at ` +
+              `activity, sleep and stress, or plan a diet break.`;
           flags.push({
             code: 'PLATEAU_GOOD_ADHERENCE',
             severity: 'warning',
             title: 'Genuine plateau',
             detail: rationale,
-            suggestedAction: 'adjust_macros',
+            suggestedAction: primaryAction,
           });
         } else {
           // Eating UNDER target yet not losing — do NOT cut further blindly.
@@ -576,19 +685,33 @@ export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]):
       const gainRate = ratePct;
       if (gainRate > cfg.fastAbove) {
         vsGoal = `Gaining fast (${gainRate.toFixed(1)}%/wk) — likely excess fat.`;
-        primaryAction = 'adjust_macros';
-        proposedMacros = reduceMacros(target, ENGINE_CONFIG.trimSurplusPct);
-        headline = 'Gaining too fast — shave the surplus slightly.';
+        // Without a food log there is no intake to trim, only a trend to look at.
+        if (adherence.status !== 'unknown') proposedMacros = reduceMacros(target, ENGINE_CONFIG.trimSurplusPct);
+        if (proposedMacros) primaryAction = 'adjust_macros';
+        headline = proposedMacros
+          ? 'Gaining too fast — shave the surplus slightly.'
+          : 'Gaining faster than planned — worth a look.';
         rationale = `Above ${cfg.fastAbove}%/wk tends to add fat faster than muscle.`;
         flags.push({
           code: 'GAIN_TOO_FAST',
           severity: 'warning',
           title: 'Gaining too fast',
           detail: rationale,
-          suggestedAction: 'adjust_macros',
+          suggestedAction: proposedMacros ? 'adjust_macros' : 'hold',
         });
       } else if (gainRate < cfg.idealMin) {
-        if (adherence.status === 'under') {
+        if (adherence.status === 'unknown') {
+          vsGoal = `Not gaining (${gainRate.toFixed(1)}%/wk).`;
+          headline = 'Weight gain has stalled — find out why before changing the plan.';
+          rationale = NO_INTAKE_STALL;
+          flags.push({
+            code: 'WEIGHT_STALLED',
+            severity: 'warning',
+            title: 'Weight gain has stalled',
+            detail: rationale,
+            suggestedAction: 'hold',
+          });
+        } else if (adherence.status === 'under') {
           vsGoal = `Not gaining; intake only ~${calPct}% of target.`;
           primaryAction = 'address_adherence';
           headline = 'Not gaining because intake is short — fix adherence first.';
@@ -628,23 +751,26 @@ export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]):
         }
       } else {
         vsGoal = `Gaining ${gainRate.toFixed(1)}%/wk — solid lean-gain pace.`;
-        headline = 'Lean gain on track — hold macros.';
+        headline = `Lean gain on track — hold ${plan}.`;
       }
     } else if (goal === 'maintenance' || goal === 'recomp') {
       if (Math.abs(ratePct) <= ENGINE_CONFIG.maintenance.band) {
         vsGoal = `Holding steady (${ratePct.toFixed(1)}%/wk) — as intended.`;
       } else {
         vsGoal = `Drifting ${ratePct > 0 ? 'up' : 'down'} (${ratePct.toFixed(1)}%/wk).`;
+        headline = `Weight is drifting ${ratePct > 0 ? 'up' : 'down'} — not the plan for this goal.`;
         flags.push({
           code: 'MAINTENANCE_DRIFT',
-          severity: 'info',
+          // Past the pace a planned fat loss allows, it is no longer a drift to just note.
+          severity: Math.abs(ratePct) > ENGINE_CONFIG.fatLoss.idealMax ? 'warning' : 'info',
           title: 'Drifting from maintenance',
           detail: `Weight is moving more than the ±${ENGINE_CONFIG.maintenance.band}%/wk band allows.`,
-          suggestedAction: 'adjust_macros',
+          suggestedAction: nutrition ? 'adjust_macros' : 'hold',
         });
       }
     } else {
       vsGoal = `Trend is ${ratePct.toFixed(1)}%/wk, but the goal is unclear — review manually.`;
+      headline = 'Goal not recognised — review by hand.';
       primaryAction = 'review';
     }
   }
@@ -689,20 +815,22 @@ export function analyzeClient(client: ClientInput, allCheckins: CheckInInput[]):
   if (safety.length > 0) {
     primaryAction = 'review';
     proposedMacros = null; // never auto-propose macros while a safety brake is on
-    headline = safety[0].title + ' — coach review required before any macro change.';
+    headline = safety[0].title + ` — coach review required before any ${nutrition ? 'macro' : 'plan'} change.`;
     rationale = safety.map((f) => f.detail).join(' ');
   } else if (!rationale) {
     rationale =
       primaryAction === 'await_data'
-        ? 'Waiting on more check-ins to read a reliable trend.'
+        ? 'A weight trend needs check-ins at least ' + ENGINE_CONFIG.minTrendSpanDays + ' days apart.'
         : onTrackRationale(flags.filter((f) => f.severity === 'warning').length);
   }
 
   // ---- Triage colour for the roster board ----
   let triage: Triage;
+  // A warning counts before there is a trend too: a first check-in with bad
+  // sleep and high fatigue must not sit in the grey "waiting for data" pile.
   if (safety.length > 0) triage = 'red';
-  else if (!sufficient) triage = 'grey';
   else if (flags.some((f) => f.severity === 'warning')) triage = 'yellow';
+  else if (!sufficient) triage = 'grey';
   else triage = 'green';
 
   return {

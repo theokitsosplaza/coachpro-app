@@ -3,6 +3,8 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { verifyCoachSession } from '@/lib/dal'
 import { analyzeClient } from '@/lib/coach-engine'
+import { engineInput } from '@/lib/analysis'
+import { SCORE_KEYS, SCORES, parseScores } from '@/lib/scores'
 import type { Triage, Severity } from '@/lib/coach-engine'
 import { CHECK_IN_STATUS } from '@/lib/check-in-status'
 import { parseCoachQuestions, parseAnswerSet, visibleAnswers } from '@/lib/questionnaire'
@@ -204,8 +206,9 @@ function WeightChart({ checkIns }: { checkIns: Array<{ date: Date; weight: numbe
         />
       </svg>
       <div className="mt-1.5 flex justify-between font-mono text-[11px] font-semibold text-muted-2">
-        <span>{minW.toFixed(1)} kg</span>
-        <span>{maxW.toFixed(1)} kg</span>
+        {/* First and last, under the ends of the line they belong to. */}
+        <span>{sorted[0].weight.toFixed(1)} kg</span>
+        <span>{sorted[n - 1].weight.toFixed(1)} kg</span>
       </div>
 
       {/* All-time weight context — display only, never a verdict input */}
@@ -245,6 +248,30 @@ function StatusBadge({ status }: { status: string }) {
 // ── Check-in history grid template (Date · Weight · P · C · F · Sleep · Fatigue · Cycle · Status · Edit) ──
 const HISTORY_COLS =
   'grid grid-cols-[minmax(110px,1.4fr)_0.8fr_0.8fr_0.8fr_0.8fr_0.7fr_0.7fr_0.6fr_0.9fr_0.5fr] gap-2'
+// The same without protein, carbs and fats, for a coach who doesn't use them.
+const HISTORY_COLS_NO_FOOD =
+  'grid grid-cols-[minmax(110px,1.4fr)_0.8fr_0.7fr_0.7fr_0.6fr_0.9fr_0.5fr] gap-2'
+
+/** Under a row in the history: the extra scores and what the client wrote. */
+function CheckInWords({ checkIn }: { checkIn: { clientReflection: string; scores: unknown } }) {
+  const scores = parseScores(checkIn.scores)
+  const given = SCORE_KEYS.filter((key) => scores[key] !== undefined)
+  const words = checkIn.clientReflection.trim()
+  if (!words && given.length === 0) return null
+  return (
+    <div className="col-span-full space-y-1.5 font-sans text-[12.5px] text-muted-1">
+      {given.length > 0 && (
+        <p>{given.map((key) => `${SCORES[key].label} ${scores[key]}${SCORES[key].unit}`).join(' · ')}</p>
+      )}
+      {words && (
+        <details>
+          <summary className="cursor-pointer text-muted-2 transition-colors hover:text-text">What they wrote</summary>
+          <p className="mt-1.5 max-w-[75ch] whitespace-pre-wrap text-[13px] leading-[1.6] text-text/85">{words}</p>
+        </details>
+      )}
+    </div>
+  )
+}
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
@@ -254,7 +281,8 @@ export default async function ClientProfilePage({
   params: Promise<{ id: string }>
 }) {
   const coach = await verifyCoachSession();
-  const { showMacros } = mergeCoachConfig(coach.config)
+  const config = mergeCoachConfig(coach.config)
+  const { showMacros } = config
 
   const { id: clientId } = await params
 
@@ -267,7 +295,7 @@ export default async function ClientProfilePage({
 
   if (!client) notFound()
 
-  const synthesis = analyzeClient(client, client.checkIns)
+  const synthesis = analyzeClient(engineInput(client, config), client.checkIns)
 
   // Background card data — the SAME purge-on-delete filter the AI context
   // uses (lib/questionnaire.ts), so what the coach sees here is exactly what
@@ -277,8 +305,10 @@ export default async function ClientProfilePage({
     parseCoachQuestions(coach.questionnaire),
     parseAnswerSet(client.questionnaireAnswers),
   )
-  const totalCalories =
-    client.targetProtein * 4 + client.targetCarbs * 4 + client.targetFats * 9
+  const historyCols = showMacros ? HISTORY_COLS : HISTORY_COLS_NO_FOOD
+  const totalCalories = Math.round(
+    client.targetProtein * 4 + client.targetCarbs * 4 + client.targetFats * 9,
+  )
 
   return (
     <div className="mx-auto max-w-5xl px-6 py-8 lg:px-8">
@@ -371,8 +401,14 @@ export default async function ClientProfilePage({
 
         {/* Current Targets */}
         <div className={cn(CARD, 'p-[22px]')}>
-          <div className={cn(EYEBROW, 'mb-[18px]')}>Current targets</div>
+          <div className={cn(EYEBROW, 'mb-[18px]')}>{showMacros ? 'Current targets' : 'Contact'}</div>
 
+          {!showMacros && !client.email && !client.phone && (
+            <p className="text-[13px] text-muted-2">No email or phone yet. Add an email to invite them to the portal.</p>
+          )}
+
+          {showMacros && (
+            <>
           <div className="mb-5 grid grid-cols-3 gap-3">
             <div className="rounded-xl border border-hair bg-surface-deep p-4 text-center">
               <div className="mb-2 text-[10px] font-bold uppercase tracking-[0.06em] text-accent-lite">Protein</div>
@@ -403,6 +439,8 @@ export default async function ClientProfilePage({
               {totalCalories} <span className="text-[12px] text-muted-2">kcal</span>
             </span>
           </div>
+            </>
+          )}
 
           {(client.email || client.phone) && (
             <>
@@ -437,14 +475,14 @@ export default async function ClientProfilePage({
               <ClipboardList className="h-8 w-8 text-muted-3" strokeWidth={1.5} />
               <p className="text-[14px] font-bold text-muted-1">No analysis yet</p>
               <p className="max-w-[220px] text-[12.5px] leading-relaxed text-muted-2">
-                Once {client.name} submits their first couple of check-ins, you&apos;ll see weight
-                trends, adherence, and AI analysis here.
+                The weight trend appears after two check-ins at least five days apart. What{' '}
+                {client.name} writes is read from the first one, under AI Check-ins.
               </p>
               <Link
                 href={`/clients/${client.id}/check-in/new`}
                 className="rounded text-[12.5px] font-semibold text-accent-lite hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
               >
-                Log the first check-in →
+                Log a check-in →
               </Link>
             </div>
           ) : (
@@ -561,12 +599,10 @@ export default async function ClientProfilePage({
           <div className="overflow-x-auto">
             <div className="min-w-[760px]">
               {/* Header */}
-              <div className={cn(HISTORY_COLS, 'border-b border-hair px-1 pb-3 text-[10px] font-bold uppercase tracking-[0.06em] text-muted-2')}>
+              <div className={cn(historyCols, 'border-b border-hair px-1 pb-3 text-[10px] font-bold uppercase tracking-[0.06em] text-muted-2')}>
                 <span>Date</span>
                 <span>Weight</span>
-                <span>Protein</span>
-                <span>Carbs</span>
-                <span>Fats</span>
+                {showMacros && <><span>Protein</span><span>Carbs</span><span>Fats</span></>}
                 <span>Sleep</span>
                 <span>Fatigue</span>
                 <span>Cycle</span>
@@ -578,7 +614,7 @@ export default async function ClientProfilePage({
               {client.checkIns.map((ci: NonNullable<typeof client>['checkIns'][number]) => (
                 <div
                   key={ci.id}
-                  className={cn(HISTORY_COLS, 'items-center border-b border-hair px-1 py-3.5 font-mono text-[12.5px] text-nav transition-colors hover:bg-white/[0.02]')}
+                  className={cn(historyCols, 'items-center border-b border-hair px-1 py-3.5 font-mono text-[12.5px] text-nav transition-colors hover:bg-white/[0.02]')}
                 >
                   <span className="font-sans font-semibold text-text">
                     {ci.date.toLocaleDateString('en-GB', {
@@ -588,9 +624,13 @@ export default async function ClientProfilePage({
                     })}
                   </span>
                   <span>{ci.weight} kg</span>
-                  <span>{ci.loggedProtein}g</span>
-                  <span>{ci.loggedCarbs}g</span>
-                  <span>{ci.loggedFats}g</span>
+                  {showMacros && (
+                    <>
+                      <span>{ci.loggedProtein}g</span>
+                      <span>{ci.loggedCarbs}g</span>
+                      <span>{ci.loggedFats}g</span>
+                    </>
+                  )}
                   <span>{ci.sleepScore}/10</span>
                   <span>{ci.fatigueScore}/10</span>
                   <span>
@@ -611,6 +651,7 @@ export default async function ClientProfilePage({
                       Edit
                     </Link>
                   </span>
+                  <CheckInWords checkIn={ci} />
                 </div>
               ))}
             </div>
