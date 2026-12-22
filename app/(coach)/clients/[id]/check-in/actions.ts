@@ -2,6 +2,7 @@
 
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
+import { forgetReadings } from '@/lib/analysis'
 import { redirect } from 'next/navigation'
 import { verifyCoachSession } from '@/lib/dal'
 import { validateCheckInFormData, combineDayWithTime, typedValues } from '@/lib/check-in-validation'
@@ -68,12 +69,7 @@ export async function createCheckIn(
           status: CHECK_IN_STATUS.Pending,
         },
       }),
-      ...(isBackdated
-        ? [prisma.checkIn.updateMany({
-            where: { clientId, status: { not: CHECK_IN_STATUS.Approved } },
-            data: { aiSynthesis: null },
-          })]
-        : []),
+      ...(isBackdated ? forgetReadings({ id: clientId }) : []),
     ])
   } catch (err) {
     console.error('[createCheckIn]', err)

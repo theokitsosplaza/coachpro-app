@@ -6,10 +6,9 @@ import { redirect } from 'next/navigation'
 import { verifyCoachSession } from '@/lib/dal'
 import { deleteOrphanedAuthUser } from '@/lib/auth-user-cleanup'
 import { toLanguage } from '@/lib/i18n/languages'
-import { analyseLatest } from '@/lib/analysis'
+import { analyseLatest, forgetReadings } from '@/lib/analysis'
 import { mergeCoachConfig } from '@/lib/coach-config'
 import { parseTypedNumber } from '@/lib/check-in-validation'
-import { CHECK_IN_STATUS } from '@/lib/check-in-status'
 
 export type FormErrors = {
   name?: string
@@ -163,7 +162,10 @@ export async function updateClient(
 
   const current = await prisma.client.findUnique({
     where: { id: clientId, coachId: coach.id },
-    select: { email: true, authUserId: true, language: true },
+    select: {
+      email: true, authUserId: true, language: true, goal: true, currentPhase: true,
+      targetProtein: true, targetCarbs: true, targetFats: true,
+    },
   })
   if (!current) return { _form: 'Client not found.', _values }
 
@@ -181,14 +183,12 @@ export async function updateClient(
   const { targets, ...clientFields } = result.data
   const updateData = { ...clientFields, ...targets, ...(emailChanged && { authUserId: null }) }
 
-  // Cached AI output (CheckIn.aiSynthesis) embeds the clientMessage in the
-  // client's OLD language, and the analysis route serves the cache without
-  // ever re-checking language — so a language change must invalidate it.
-  // Only NON-approved check-ins are cleared: approved ones hold the message
-  // the coach already reviewed/sent, and rewriting history in a new language
-  // would be wrong. Runs in the same transaction as the update so a failed
-  // clear can never leave a changed language serving stale-language cache.
-  const languageChanged = result.data.language !== current.language
+  // A saved reading was written in the old language, against the old goal and
+  // targets. When any of those change it goes, in the same transaction, so a
+  // failed clear can never leave the old text standing. Approved check-ins are
+  // kept: they hold the message the coach already sent.
+  const compared = ['language', 'goal', 'currentPhase', 'targetProtein', 'targetCarbs', 'targetFats'] as const
+  const outdated = compared.some((k) => k in updateData && (updateData[k] ?? null) !== (current[k] ?? null))
 
   try {
     await prisma.$transaction([
@@ -196,14 +196,9 @@ export async function updateClient(
         where: { id: clientId, coachId: coach.id },
         data: updateData,
       }),
-      ...(languageChanged
-        ? [prisma.checkIn.updateMany({
-            // Ownership is already verified: the findUnique above scoped
-            // clientId to this coach, or we returned before reaching here.
-            where: { clientId, status: { not: CHECK_IN_STATUS.Approved } },
-            data: { aiSynthesis: null },
-          })]
-        : []),
+      // Ownership is already verified: the findUnique above scoped clientId to
+      // this coach, or we returned before reaching here.
+      ...(outdated ? forgetReadings({ id: clientId }) : []),
     ])
   } catch (err) {
     console.error('[updateClient]', err)
@@ -220,7 +215,7 @@ export async function updateClient(
     await deleteOrphanedAuthUser(oldAuthUserId)
   }
 
-  if (languageChanged) after(() => analyseLatest(clientId))
+  if (outdated) after(() => analyseLatest(clientId))
 
   redirect(`/clients/${clientId}`)
 }

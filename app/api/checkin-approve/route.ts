@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/server';
 import { CHECK_IN_STATUS } from '@/lib/check-in-status';
 import { parseAttentionSignal } from '@/lib/attention-flag';
 import { parseProposals, parseResolutions } from '@/lib/questionnaire';
+import { checkInRevision, contentOf } from '@/lib/analysis';
 
 export const dynamic = 'force-dynamic'
 
@@ -22,6 +23,13 @@ export const dynamic = 'force-dynamic'
 // confirmedMacros is supplied — updates the Client's macro targets and
 // writes a MacroHistory record. All three writes are atomic.
 // ===========================================================================
+
+function changedMeanwhile() {
+  return NextResponse.json(
+    { error: 'The client changed this check-in while you were reading it. Reload the page to see the new version.' },
+    { status: 409 },
+  );
+}
 
 export async function POST(request: Request) {
   // ── 1. Authenticate ──────────────────────────────────────────────────────
@@ -48,8 +56,7 @@ export async function POST(request: Request) {
       clientMessage?:   string;
       confirmedMacros?: { protein: number; carbs: number; fats: number } | null;
       attention?:       unknown;
-      seenReflection?:  string;
-      seenWeight?:      number;
+      revision?:        string;
     };
 
     const { checkInId, coachSummary, clientMessage, confirmedMacros } = body;
@@ -117,15 +124,7 @@ export async function POST(request: Request) {
 
     // A client can still correct a pending check-in. If they did while the coach
     // was reading, approving would sign off on words nobody has seen.
-    if (
-      (body.seenReflection !== undefined && body.seenReflection !== existing.clientReflection) ||
-      (body.seenWeight !== undefined && body.seenWeight !== existing.weight)
-    ) {
-      return NextResponse.json(
-        { error: 'The client changed this check-in while you were reading it. Reload the page to see the new version.' },
-        { status: 409 },
-      );
-    }
+    if (body.revision !== undefined && body.revision !== checkInRevision(existing)) return changedMeanwhile();
 
     // ── 5b. Expire unresolved profile-update proposals ─────────────────────
     // Approval must not SILENTLY retire a pending proposal: an 'expired'
@@ -148,10 +147,11 @@ export async function POST(request: Request) {
       .map((p) => ({ questionId: p.questionId, resolution: 'expired' as const, at: expiredAt }));
 
     // ── 6. Atomic writes ───────────────────────────────────────────────────
-    await prisma.$transaction(async (tx) => {
-      // Always: mark check-in approved and persist AI text
-      await tx.checkIn.update({
-        where: { id: checkInId },
+    const approved = await prisma.$transaction(async (tx) => {
+      // Always: mark check-in approved and persist AI text. Only if it still says
+      // what was read above, and only once: a second click finds it approved.
+      const { count } = await tx.checkIn.updateMany({
+        where: { id: checkInId, status: { not: CHECK_IN_STATUS.Approved }, ...contentOf(existing) },
         data: {
           aiSynthesis: JSON.stringify({
             coachSummary,
@@ -165,6 +165,8 @@ export async function POST(request: Request) {
           }),
         },
       });
+
+      if (count === 0) return false;
 
       // Only when the coach confirmed macro targets
       if (confirmedMacros != null) {
@@ -187,7 +189,9 @@ export async function POST(request: Request) {
           },
         });
       }
+      return true;
     });
+    if (!approved) return changedMeanwhile();
 
     return NextResponse.json({ success: true });
 

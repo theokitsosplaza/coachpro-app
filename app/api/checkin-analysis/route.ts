@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { rationaleForFinalWarnings } from '@/lib/coach-engine';
-import { analyseClient } from '@/lib/analysis';
+import { analyseClient, checkInRevision } from '@/lib/analysis';
 import { appendAttentionFlag } from '@/lib/attention-flag';
 import {
   parseCoachQuestions,
@@ -128,6 +128,7 @@ export async function GET(request: Request) {
     return NextResponse.json({
       clientInput,
       latestCheckInId: latest.id,
+      revision: checkInRevision(latest),
       latestCheckIn: {
         date:             latest.date,
         weight:           latest.weight,

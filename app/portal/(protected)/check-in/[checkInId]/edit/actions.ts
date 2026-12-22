@@ -5,7 +5,7 @@ import { redirect } from 'next/navigation'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { getClientCoachConfig, verifyClientSession } from '@/lib/dal'
-import { analyseLatest } from '@/lib/analysis'
+import { analyseLatest, forgetReadings } from '@/lib/analysis'
 import { typedValues, validateCheckInFormData } from '@/lib/check-in-validation'
 import { mergeScores } from '@/lib/scores'
 import type { CheckInFormErrors } from '@/lib/check-in-validation'
@@ -37,28 +37,29 @@ export async function updateClientCheckIn(
     if (!existing) return { _form: messages.notFound, _values: typedValues(formData) }
 
     // Status is part of the match, so a coach approving at this very moment
-    // wins: the client can never change what was just approved. The saved
-    // analysis goes too, because it was about the old numbers and words.
-    const { count } = await prisma.checkIn.updateMany({
-      where: { id: checkInId, clientId: client.id, status: { not: CHECK_IN_STATUS.Approved } },
-      data: {
-        weight: result.weight,
-        ...result.logged,
-        sleepScore: result.sleepScore,
-        fatigueScore: result.fatigueScore,
-        cycleAffected: result.cycleAffected,
-        clientReflection: result.clientReflection,
-        scores: mergeScores(existing.scores, config.scores, result.scores) as Prisma.InputJsonValue,
-        aiSynthesis: null,
-      },
-    })
+    // wins: the client can never change what was just approved. The readings go
+    // too, because they were about the old numbers and words.
+    const [{ count }] = await prisma.$transaction([
+      prisma.checkIn.updateMany({
+        where: { id: checkInId, clientId: client.id, status: { not: CHECK_IN_STATUS.Approved } },
+        data: {
+          weight: result.weight,
+          ...result.logged,
+          sleepScore: result.sleepScore,
+          fatigueScore: result.fatigueScore,
+          cycleAffected: result.cycleAffected,
+          clientReflection: result.clientReflection,
+          scores: mergeScores(existing.scores, config.scores, result.scores) as Prisma.InputJsonValue,
+        },
+      }),
+      ...forgetReadings({ id: client.id }),
+    ])
+    after(() => analyseLatest(client.id))
     if (count === 0) return { _form: messages.locked, _values: typedValues(formData) }
   } catch (err) {
     console.error('[updateClientCheckIn]', err)
     return { _form: messages.failed, _values: typedValues(formData) }
   }
-
-  after(() => analyseLatest(client.id))
 
   redirect('/portal')
 }

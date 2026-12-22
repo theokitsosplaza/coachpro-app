@@ -44,6 +44,8 @@ export type QueueClientData = {
   status: CheckInStatus | 'none';
   // An unreviewed check-in in which the client wrote something that needs a look.
   needsLook: boolean;
+  // The AI could not read it yet (it was down, say): no flag proves nothing.
+  unread: boolean;
   savedAnalysis: {
     checkInId:        string;
     coachSummary:     string;
@@ -68,6 +70,8 @@ type AnalysisResult = {
     targetFats: number;
   };
   latestCheckInId: string;
+  /** Stands for everything in this check-in, see lib/analysis checkInRevision(). */
+  revision: string;
   latestCheckIn: {
     date: string;
     weight: number;
@@ -166,6 +170,7 @@ function fatigueColor(score: number): FlagColor {
 // weight problem to colour for.
 const WEIGHT_FLAG_CODES = new Set([
   "SAFETY_RAPID_LOSS",
+  "LOSS_TOO_FAST",
   "PLATEAU_GOOD_ADHERENCE",
   "STALL_OVEREATING",
   "STALL_UNDEREATING",
@@ -238,7 +243,7 @@ const ACTION_GUIDANCE: Record<string, { dont: string[]; do: string[] }> = {
   diet_break:        { dont: ["Continue the deficit without a break"], do: ["Raise calories to maintenance temporarily", "Re-assess at check-in after the break period"] },
   hold:              { dont: ["Change the plan on this week alone"], do: ["Keep the current plan", "Re-assess trend at the next check-in"] },
   review:            { dont: ["Make any plan changes without a human decision"], do: ["Review the safety flag personally before acting", "Contact the client directly if urgent"] },
-  await_data:        { dont: ["Draw conclusions from insufficient data"], do: ["Encourage the client to submit check-ins weekly", "Revisit once at least 2 check-ins are on file"] },
+  await_data:        { dont: ["Draw conclusions from insufficient data"], do: ["Encourage the client to submit check-ins weekly", "Look again once two check-ins are at least five days apart"] },
 };
 
 // ── Small shared components ───────────────────────────────────────────────────
@@ -327,9 +332,10 @@ function LeftPanel({ clients, selectedId, flaggedId, onSelect }: {
   // enrich them only after mount — SSR and first paint stay time-only.
   const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
 
-  function queueFlag({ status, needsLook }: QueueClientData): { label: string; color: FlagColor } {
+  function queueFlag({ status, needsLook, unread }: QueueClientData): { label: string; color: FlagColor } {
     if (status === CHECK_IN_STATUS.Approved) return { label: "Approved",       color: "success" };
     if (needsLook)                           return { label: "Their words need a look", color: "warning" };
+    if (unread)                              return { label: "Not read yet",   color: "neutral" };
     if (status === CHECK_IN_STATUS.Pending)  return { label: "Pending Review", color: "neutral" };
     return                                          { label: "No submission",  color: "neutral" };
   }
@@ -1487,8 +1493,7 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
           clientMessage,
           confirmedMacros,
           // What the coach read. The server refuses if the client changed it since.
-          seenReflection: analysis.latestCheckIn.clientReflection,
-          seenWeight:     analysis.latestCheckIn.weight,
+          revision:     analysis.revision,
           attention:    analysis.aiOutput.attention,
         }),
       });
@@ -1502,6 +1507,7 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
               ...c,
               status: CHECK_IN_STATUS.Approved,
               needsLook: false,
+              unread: false,
               savedAnalysis: {
                 checkInId:        analysis.latestCheckInId,
                 coachSummary,

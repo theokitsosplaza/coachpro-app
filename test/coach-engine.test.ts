@@ -49,6 +49,101 @@ describe('weight trend', () => {
   })
 })
 
+describe('no trend yet is never "on track"', () => {
+  it('says so on a first check-in, and a bad one still turns yellow', () => {
+    const fine = analyse([checkIn(0, 80)])
+    expect(fine.triage).toBe('grey')
+    expect(fine.recommendation.headline).not.toMatch(/on track/i)
+
+    const bad = analyse([checkIn(0, 80, { sleepScore: 1, fatigueScore: 10 })])
+    expect(bad.triage).toBe('yellow')
+    expect(bad.recommendation.headline).not.toMatch(/on track/i)
+  })
+
+  it('looks further back for a client returning after a break', () => {
+    const result = analyse([checkIn(70, 90), checkIn(3, 79), checkIn(0, 78.5, { sleepScore: 2, fatigueScore: 10 })])
+    expect(result.weight.ratePerWeekPct).toBeLessThan(-1)
+    expect(result.triage).not.toBe('grey')
+  })
+
+  it('but not to last year', () => {
+    const lastYear = [checkIn(380, 80), checkIn(373, 79.5), checkIn(366, 79)]
+    const result = analyse([...lastYear, checkIn(0, 79)])
+    expect(result.weight.ratePerWeekPct).toBeNull()
+    expect(result.triage).toBe('grey')
+  })
+})
+
+describe('losing too fast', () => {
+  it('is said, not called "losing slowly", between the target and the brake', () => {
+    const result = analyse([checkIn(14, 80), checkIn(7, 79), checkIn(0, 78)])
+    expect(result.weight.ratePerWeekPct).toBeCloseTo(-1.27, 1)
+    expect(codes(result)).toEqual(['LOSS_TOO_FAST'])
+    expect(result.triage).toBe('yellow')
+    expect(`${result.weight.vsGoal} ${result.recommendation.headline}`).not.toMatch(/slowly|on track/i)
+  })
+
+  it('still calls a real slow loss slow', () => {
+    const result = analyse([checkIn(14, 80), checkIn(7, 79.7), checkIn(0, 79.4)])
+    expect(result.weight.vsGoal).toMatch(/Losing slowly \(0\.4%/)
+    expect(result.triage).toBe('green')
+  })
+
+  it.each([
+    ['in the last week, hidden by a flat month', [checkIn(21, 80), checkIn(14, 80), checkIn(7, 80), checkIn(0, 76.5)]],
+    ['within four days, before there is a trend', [checkIn(4, 80), checkIn(0, 75)]],
+  ])('stops everything on a sudden drop %s', (_, checkIns) => {
+    const result = analyse(checkIns)
+    expect(codes(result)).toContain('SAFETY_RAPID_LOSS')
+    expect(result.triage).toBe('red')
+    expect(result.recommendation).toMatchObject({ action: 'review', proposedMacros: null })
+  })
+
+  it('is a warning on maintenance too, and small drifts are only noted', () => {
+    const fast = analyse([checkIn(14, 80), checkIn(7, 79), checkIn(0, 78)], { goal: 'Maintenance' })
+    expect(fast.triage).toBe('yellow')
+    const slow = analyse([checkIn(14, 80), checkIn(7, 80.4), checkIn(0, 80.8)], { goal: 'Maintenance' })
+    expect(slow.flags[0]).toMatchObject({ code: 'MAINTENANCE_DRIFT', severity: 'info' })
+    expect(slow.recommendation.headline).not.toMatch(/on track/i)
+  })
+})
+
+describe('a macro cut', () => {
+  const plateau = [checkIn(14, 80), checkIn(7, 80), checkIn(0, 80)]
+  const eaten = (protein: number, carbs: number, fats: number) =>
+    plateau.map((c) => ({ ...c, loggedProtein: protein, loggedCarbs: carbs, loggedFats: fats }))
+  const kcal = (m: { protein: number; carbs: number; fats: number }) => m.protein * 4 + m.carbs * 4 + m.fats * 9
+
+  it('never raises a target that is already under a floor', () => {
+    const { proposedMacros } = analyse(eaten(150, 30, 150), { targetProtein: 150, targetCarbs: 30, targetFats: 150 }).recommendation
+    expect(proposedMacros!.carbs).toBe(30)
+    expect(proposedMacros!.fats).toBeLessThan(150)
+  })
+
+  it.each([
+    ['would go under 1200 kcal', 120, 90, 45],
+    ['has nothing left to take from', 200, 50, 40],
+  ])('is not proposed when it %s', (_, targetProtein, targetCarbs, targetFats) => {
+    const result = analyse(eaten(targetProtein, targetCarbs, targetFats), { targetProtein, targetCarbs, targetFats })
+    expect(result.recommendation).toMatchObject({ action: 'review', proposedMacros: null })
+    expect(result.recommendation.headline).toMatch(/don't cut further/)
+  })
+
+  it('is always a cut, whatever the targets', () => {
+    for (let protein = 60; protein <= 240; protein += 30)
+      for (let carbs = 0; carbs <= 400; carbs += 25)
+        for (let fats = 20; fats <= 140; fats += 15) {
+          const target = { protein, carbs, fats }
+          const proposed = analyse(eaten(protein, carbs, fats), { targetProtein: protein, targetCarbs: carbs, targetFats: fats })
+            .recommendation.proposedMacros
+          if (!proposed) continue
+          expect(kcal(proposed)).toBeLessThan(kcal(target))
+          expect(kcal(proposed)).toBeGreaterThanOrEqual(1200)
+          expect(proposed.protein).toBe(protein)
+        }
+  })
+})
+
 describe('safety brakes', () => {
   it('stops everything when weight drops too fast', () => {
     const result = analyse([checkIn(14, 80), checkIn(7, 78), checkIn(0, 76)])

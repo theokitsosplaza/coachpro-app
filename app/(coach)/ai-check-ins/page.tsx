@@ -73,6 +73,7 @@ export default async function AICheckInsPage() {
         submittedAt: latest ? latest.date.toISOString() : null,
         status:       (latest?.status ?? 'none') as QueueClientData['status'],
         needsLook:    latest?.status === CHECK_IN_STATUS.Pending && savedAttention(latest.aiSynthesis) !== null,
+        unread:       latest?.status === CHECK_IN_STATUS.Pending && !latest.aiSynthesis,
         savedAnalysis,
       };
     }).sort((a, b) => {

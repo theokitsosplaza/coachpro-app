@@ -8,9 +8,8 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { findAuthUserByEmail } from '@/lib/supabase/find-auth-user';
 import { validateQuestions } from '@/lib/questionnaire';
-import { analysePending } from '@/lib/analysis';
+import { analysePending, forgetReadings } from '@/lib/analysis';
 import { changesAnalysis, mergeCoachConfig, type CoachConfig } from '@/lib/coach-config';
-import { CHECK_IN_STATUS } from '@/lib/check-in-status';
 
 // ── saveCoachQuestionnaire ────────────────────────────────────────────────────
 
@@ -39,10 +38,7 @@ export async function saveCoachQuestionnaire(
         where: { id: coach.id },
         data:  { questionnaire: result.questions as unknown as Prisma.InputJsonValue },
       }),
-      prisma.checkIn.updateMany({
-        where: { status: { not: CHECK_IN_STATUS.Approved }, client: { coachId: coach.id } },
-        data:  { aiSynthesis: null },
-      }),
+      ...forgetReadings({ coachId: coach.id }),
     ]);
   } catch (err) {
     console.error('[saveCoachQuestionnaire]', err);
@@ -154,12 +150,7 @@ export async function saveCoachConfig(raw: unknown): Promise<SaveConfigState> {
         where: { id: coach.id },
         data:  { config: config as unknown as Prisma.InputJsonValue },
       }),
-      ...(outdated
-        ? [prisma.checkIn.updateMany({
-            where: { status: { not: CHECK_IN_STATUS.Approved }, client: { coachId: coach.id } },
-            data:  { aiSynthesis: null },
-          })]
-        : []),
+      ...(outdated ? forgetReadings({ coachId: coach.id }) : []),
     ]);
   } catch (err) {
     console.error('[saveCoachConfig]', err);

@@ -1,13 +1,12 @@
 'use server'
 
 import { after } from 'next/server'
-import { analyseLatest } from '@/lib/analysis'
+import { analyseLatest, forgetReadings } from '@/lib/analysis'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { redirect } from 'next/navigation'
 import { verifyCoachSession } from '@/lib/dal'
 import { parseTypedNumber, typedValues } from '@/lib/check-in-validation'
-import { CHECK_IN_STATUS } from '@/lib/check-in-status'
 import {
   parseCoachQuestions,
   MAX_ANSWER_LENGTH,
@@ -67,10 +66,7 @@ export async function saveClientQuestionnaire(
         where: { id: clientId },
         data:  { questionnaireAnswers: answerSet as unknown as Prisma.InputJsonValue },
       }),
-      prisma.checkIn.updateMany({
-        where: { clientId, status: { not: CHECK_IN_STATUS.Approved } },
-        data:  { aiSynthesis: null },
-      }),
+      ...forgetReadings({ id: clientId }),
     ])
   } catch (err) {
     console.error('[saveClientQuestionnaire]', err)

@@ -1,5 +1,6 @@
 import 'server-only'
-import type { CheckIn, Client, Coach } from '@prisma/client'
+import { createHash } from 'node:crypto'
+import type { CheckIn, Client, Coach, Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { analyzeClient, type ClientInput, type Synthesis } from '@/lib/coach-engine'
 import { generateCoachOutput, type AiCoachOutput } from '@/lib/ai-coach'
@@ -83,7 +84,7 @@ export async function analyseClient(
     renderScores(config.scores, parseScores(latest.scores), parseScores(previous?.scores)),
   )
 
-  if (aiOutput.generated) await saveAnalysis(latest, aiOutput)
+  if (aiOutput.generated) await saveAnalysis(client, latest, aiOutput)
   return { clientInput, latest, previous, synthesis, aiOutput }
 }
 
@@ -106,26 +107,53 @@ function readSavedAnalysis(checkIn: CheckIn): AiCoachOutput | null {
 }
 
 /**
- * The AI takes seconds, and the check-in can be edited or approved meanwhile.
- * So the result is saved only if the row still says what was analysed, or an
- * old reading would sit on top of new words.
+ * The two writes that throw away a client's unapproved readings. Put them in the
+ * transaction that changes anything the AI was told: a check-in (also an older
+ * one, it moves the trend), a goal, targets, answers, the coach's settings.
+ * Approved ones stay, they are what the client was sent.
+ *
+ * The second moves the client's `updatedAt`. saveAnalysis() compares it, so a
+ * reading that was already on its way can't land on top of the change.
  */
-async function saveAnalysis(checkIn: CheckIn, output: AiCoachOutput): Promise<void> {
+export function forgetReadings(client: Prisma.ClientWhereInput) {
+  return [
+    prisma.checkIn.updateMany({
+      where: { client, status: { not: CHECK_IN_STATUS.Approved } },
+      data: { aiSynthesis: null },
+    }),
+    prisma.client.updateMany({ where: client, data: { updatedAt: new Date() } }),
+  ]
+}
+
+/** What a coach reads before approving, apart from the scores (a JSON column can't be matched in a where). */
+export function contentOf(c: CheckIn) {
+  return {
+    date: c.date,
+    weight: c.weight,
+    sleepScore: c.sleepScore,
+    fatigueScore: c.fatigueScore,
+    loggedProtein: c.loggedProtein,
+    loggedCarbs: c.loggedCarbs,
+    loggedFats: c.loggedFats,
+    cycleAffected: c.cycleAffected,
+    clientReflection: c.clientReflection,
+    changeNote: c.changeNote,
+  }
+}
+
+/** Changes with anything in the check-in. Sent along with an approval, to prove nothing moved meanwhile. */
+export function checkInRevision(c: CheckIn): string {
+  return createHash('sha256').update(JSON.stringify([contentOf(c), c.scores])).digest('hex').slice(0, 16)
+}
+
+/** Saved only if nothing changed while the AI was writing (see forgetReadings). */
+async function saveAnalysis(client: Client, checkIn: CheckIn, output: AiCoachOutput): Promise<void> {
   await prisma.checkIn.updateMany({
     where: {
       id: checkIn.id,
       aiSynthesis: checkIn.aiSynthesis,
       status: { not: CHECK_IN_STATUS.Approved },
-      date: checkIn.date,
-      weight: checkIn.weight,
-      sleepScore: checkIn.sleepScore,
-      fatigueScore: checkIn.fatigueScore,
-      loggedProtein: checkIn.loggedProtein,
-      loggedCarbs: checkIn.loggedCarbs,
-      loggedFats: checkIn.loggedFats,
-      cycleAffected: checkIn.cycleAffected,
-      clientReflection: checkIn.clientReflection,
-      changeNote: checkIn.changeNote,
+      client: { updatedAt: client.updatedAt },
     },
     data: {
       aiSynthesis: JSON.stringify({

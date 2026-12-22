@@ -9,7 +9,7 @@ import { validateCheckInFormData, combineDayWithTime, typedValues } from '@/lib/
 import { mergeScores } from '@/lib/scores'
 import type { CheckInFormErrors } from '@/lib/check-in-validation'
 import { mergeCoachConfig } from '@/lib/coach-config'
-import { analyseLatest } from '@/lib/analysis'
+import { analyseLatest, forgetReadings } from '@/lib/analysis'
 import { CHECK_IN_STATUS } from '@/lib/check-in-status'
 
 export async function updateCoachCheckIn(
@@ -50,14 +50,11 @@ export async function updateCoachCheckIn(
   // Move only the calendar day; keep the row's original time-of-day so an
   // unrelated edit never reshuffles ordering between same-day rows.
   const date = combineDayWithTime(result.date, existing.date)
-  const dateChanged = date.getTime() !== existing.date.getTime()
 
   try {
-    // A date change can hand "latest" to a different row whose cached analysis
-    // predates this one, so when the date moved we clear the client's
-    // non-approved caches in the SAME transaction: either the row update and
-    // the cache clear both land, or neither does (mirrors the language-change
-    // pattern in clients/new/actions.ts). Approved history stays frozen.
+    // Any correction moves the trend the latest reading was based on, also one
+    // on an older check-in, so the readings go in the SAME transaction: both
+    // land or neither does. Approved history stays frozen.
     await prisma.$transaction([
       prisma.checkIn.update({
         where: { id: checkInId },
@@ -81,12 +78,7 @@ export async function updateCoachCheckIn(
           }),
         },
       }),
-      ...(dateChanged
-        ? [prisma.checkIn.updateMany({
-            where: { clientId, id: { not: checkInId }, status: { not: CHECK_IN_STATUS.Approved } },
-            data: { aiSynthesis: null },
-          })]
-        : []),
+      ...forgetReadings({ id: clientId }),
     ])
   } catch (err) {
     console.error('[updateCoachCheckIn]', err)
@@ -133,10 +125,7 @@ export async function deleteCoachCheckIn(
     // reverted (see confirm-card warning in CheckInEditForm).
     await prisma.$transaction([
       prisma.checkIn.delete({ where: { id: checkInId } }),
-      prisma.checkIn.updateMany({
-        where: { clientId, status: { not: CHECK_IN_STATUS.Approved } },
-        data: { aiSynthesis: null },
-      }),
+      ...forgetReadings({ id: clientId }),
     ])
   } catch (err) {
     console.error('[deleteCoachCheckIn]', err)

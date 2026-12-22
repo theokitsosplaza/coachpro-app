@@ -1,6 +1,7 @@
 import type { CheckIn, Client } from '@prisma/client'
 import { analyzeClient, type Triage } from '@/lib/coach-engine'
 import { attentionFlag, nudgeTriage, parseAttentionSignal } from '@/lib/attention-flag'
+import { CHECK_IN_STATUS } from '@/lib/check-in-status'
 import type { CoachConfig } from '@/lib/coach-config'
 import { OVERDUE_DAYS, TRIAGE_ORDER } from '@/lib/triage-constants'
 import { engineInput } from '@/lib/analysis'
@@ -11,6 +12,8 @@ export interface RosterStatus {
   daysSinceLastCheckIn: number | null
   /** What the client wrote that needs a look, in one sentence, or null. */
   attention: string | null
+  /** The AI has not read the latest check-in yet, so no attention proves nothing. */
+  unread: boolean
 }
 
 /** The attention reason saved with a check-in's analysis, if there is one. */
@@ -35,17 +38,19 @@ export function rosterStatus(
 ): RosterStatus {
   const latest = client.checkIns[client.checkIns.length - 1]
   if (!latest) {
-    return { triage: 'grey', headline: 'No check-in yet.', daysSinceLastCheckIn: null, attention: null }
+    return { triage: 'grey', headline: 'No check-in yet.', daysSinceLastCheckIn: null, attention: null, unread: false }
   }
 
   const days = Math.floor((now.getTime() - latest.date.getTime()) / 86_400_000)
   const attention = savedAttention(latest.aiSynthesis)
+  const unread = latest.status === CHECK_IN_STATUS.Pending && !latest.aiSynthesis
   if (days > OVERDUE_DAYS) {
     return {
       triage: 'red',
       headline: `Overdue — last check-in ${days} days ago.`,
       daysSinceLastCheckIn: days,
       attention,
+      unread,
     }
   }
 
@@ -55,6 +60,7 @@ export function rosterStatus(
     headline: synthesis.recommendation.headline,
     daysSinceLastCheckIn: days,
     attention,
+    unread,
   }
 }
 
