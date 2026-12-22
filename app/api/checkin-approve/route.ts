@@ -48,6 +48,8 @@ export async function POST(request: Request) {
       clientMessage?:   string;
       confirmedMacros?: { protein: number; carbs: number; fats: number } | null;
       attention?:       unknown;
+      seenReflection?:  string;
+      seenWeight?:      number;
     };
 
     const { checkInId, coachSummary, clientMessage, confirmedMacros } = body;
@@ -61,6 +63,11 @@ export async function POST(request: Request) {
         { error: 'Request body must include checkInId and coachSummary.' },
         { status: 400 },
       );
+    }
+
+    if (typeof coachSummary !== 'string' || (clientMessage != null && typeof clientMessage !== 'string') ||
+        coachSummary.length > 5000 || (clientMessage ?? '').length > 1000) {
+      return NextResponse.json({ error: 'The summary or the message is too long.' }, { status: 400 });
     }
 
     if (confirmedMacros != null) {
@@ -106,6 +113,18 @@ export async function POST(request: Request) {
     // ── 5. Idempotency guard ───────────────────────────────────────────────
     if (existing.status === CHECK_IN_STATUS.Approved) {
       return NextResponse.json({ success: true });
+    }
+
+    // A client can still correct a pending check-in. If they did while the coach
+    // was reading, approving would sign off on words nobody has seen.
+    if (
+      (body.seenReflection !== undefined && body.seenReflection !== existing.clientReflection) ||
+      (body.seenWeight !== undefined && body.seenWeight !== existing.weight)
+    ) {
+      return NextResponse.json(
+        { error: 'The client changed this check-in while you were reading it. Reload the page to see the new version.' },
+        { status: 409 },
+      );
     }
 
     // ── 5b. Expire unresolved profile-update proposals ─────────────────────

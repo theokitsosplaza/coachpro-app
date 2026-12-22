@@ -29,19 +29,16 @@ export function AppShell({
   coachName?: string;
   children: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
   const pathname = usePathname();
-
-  // Close the drawer whenever the route changes (i.e. a nav item was tapped).
-  useEffect(() => {
-    setOpen(false);
-  }, [pathname]);
+  // The page the drawer was opened on, so tapping a nav item closes it.
+  const [openedOn, setOpenedOn] = useState<string | null>(null);
+  const open = openedOn === pathname;
 
   // Close on Escape while the drawer is open.
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") setOpenedOn(null);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -69,7 +66,7 @@ export function AppShell({
         <button
           type="button"
           aria-label="Close menu"
-          onClick={() => setOpen(false)}
+          onClick={() => setOpenedOn(null)}
           className="fixed inset-0 z-40 bg-black/50 min-[860px]:hidden"
         />
       )}
@@ -79,7 +76,7 @@ export function AppShell({
         <div className="flex items-center gap-3 border-b border-hair bg-bg px-4 py-3 min-[860px]:hidden">
           <button
             type="button"
-            onClick={() => setOpen(true)}
+            onClick={() => setOpenedOn(pathname)}
             aria-label="Open menu"
             aria-expanded={open}
             className="flex items-center justify-center rounded-lg border border-hair-2 p-2 text-text transition-colors hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"

@@ -3,6 +3,7 @@ import { cache } from 'react';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { prisma } from '@/lib/prisma';
+import { mergeCoachConfig, type CoachConfig } from '@/lib/coach-config';
 
 /**
  * Verifies the coach session on every protected server request.
@@ -70,4 +71,10 @@ export const verifyCoachSession = cache(async () => {
   }
 
   return coach;
+});
+
+/** The settings of a client's coach: what the portal asks for and shows. */
+export const getClientCoachConfig = cache(async (coachId: string): Promise<CoachConfig> => {
+  const coach = await prisma.coach.findUnique({ where: { id: coachId }, select: { config: true } });
+  return mergeCoachConfig(coach?.config);
 });

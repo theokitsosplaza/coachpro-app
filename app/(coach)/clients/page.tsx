@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma'
 import Link from 'next/link'
 import { UserPlus } from 'lucide-react'
 import { verifyCoachSession } from '@/lib/dal'
+import { mergeCoachConfig } from '@/lib/coach-config'
 import { buttonClass } from '@/components/ui/button'
 import { RosterClient } from './RosterClient'
 
@@ -41,7 +42,7 @@ export default async function ClientsPage({
         )}
       </div>
 
-      <RosterClient roster={roster} view={view} />
+      <RosterClient roster={roster} view={view} nutrition={mergeCoachConfig(coach.config).showMacros} />
     </div>
   )
 }

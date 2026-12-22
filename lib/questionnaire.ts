@@ -360,6 +360,16 @@ export function isExplicitlyMale(
 }
 
 /**
+ * Whether the portal asks a client about their cycle: always, unless their
+ * stored answer to the default Sex question is Male. Like isExplicitlyMale, but
+ * without the coach's question list, which the portal has no reason to load.
+ */
+export function showsCycleQuestion(questionnaireAnswers: unknown): boolean {
+  const sex = parseAnswerSet(questionnaireAnswers)?.answers.find((a) => a.questionId === 'sex')
+  return sex?.value.toLowerCase() !== 'male'
+}
+
+/**
  * The exact string handed to lib/ai-coach.ts as questionnaireContext.
  * Empty string ⇒ the AI layer omits the background block and clause entirely,
  * keeping no-questionnaire prompts byte-for-byte identical to before this

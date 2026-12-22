@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   Sparkles,
@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { buttonClass } from "@/components/ui/button";
 import { CHECK_IN_STATUS, type CheckInStatus } from "@/lib/check-in-status";
 import { attentionFlag, type AttentionSignal } from "@/lib/attention-flag";
+import { SCORE_KEYS, SCORES, type Scores } from "@/lib/scores";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -41,6 +42,8 @@ export type QueueClientData = {
   initials: string;
   submittedAt: string | null; // null when the client has no check-ins
   status: CheckInStatus | 'none';
+  // An unreviewed check-in in which the client wrote something that needs a look.
+  needsLook: boolean;
   savedAnalysis: {
     checkInId:        string;
     coachSummary:     string;
@@ -73,11 +76,14 @@ type AnalysisResult = {
     status: string;
     clientReflection: string;
     changeNote: string | null;
+    scores: Scores;
   };
-  // Weight from the immediately-preceding check-in. Always sent by the route
-  // (it requires >= 2 check-ins before analysing), and used only for the
-  // one-period kg delta on the weight tile.
-  previousWeight: number;
+  previousScores: Scores;
+  // Weight from the check-in before, for the kg change on the weight tile.
+  // null on a first check-in.
+  previousWeight: number | null;
+  // The message this check-in was approved with before it was edited, if it was.
+  previousApproval: string | null;
   // The earliest check-in on file — the all-time "since first check-in"
   // context line under the insight tiles. Display-only; never a verdict input.
   firstCheckIn: { date: string; weight: number };
@@ -126,6 +132,8 @@ type AnalysisResult = {
     coachSummary: string;
     clientMessage: string;
     attention: AttentionSignal | null;
+    // false when the AI could not be reached and coachSummary only says so.
+    generated: boolean;
   };
 };
 
@@ -165,6 +173,7 @@ const WEIGHT_FLAG_CODES = new Set([
   "GAIN_STALLED",
   "NOGAIN_UNDEREATING",
   "NOGAIN_OVEREATING",
+  "WEIGHT_STALLED",
   "MAINTENANCE_DRIFT",
 ]);
 
@@ -227,8 +236,8 @@ const ACTION_GUIDANCE: Record<string, { dont: string[]; do: string[] }> = {
   address_adherence: { dont: ["Change macro targets while adherence is poor"], do: ["Coach the client on food tracking accuracy", "Reinforce the existing plan before making changes"] },
   deload:            { dont: ["Add more training volume this week"], do: ["Swap one session for active recovery or mobility", "Flag sleep and stress for follow-up next check-in"] },
   diet_break:        { dont: ["Continue the deficit without a break"], do: ["Raise calories to maintenance temporarily", "Re-assess at check-in after the break period"] },
-  hold:              { dont: ["Make any changes — progress is on track"], do: ["Hold current macros and training plan", "Re-assess trend at the next check-in"] },
-  review:            { dont: ["Make any macro or plan changes without a human decision"], do: ["Review the safety flag personally before acting", "Contact the client directly if urgent"] },
+  hold:              { dont: ["Change the plan on this week alone"], do: ["Keep the current plan", "Re-assess trend at the next check-in"] },
+  review:            { dont: ["Make any plan changes without a human decision"], do: ["Review the safety flag personally before acting", "Contact the client directly if urgent"] },
   await_data:        { dont: ["Draw conclusions from insufficient data"], do: ["Encourage the client to submit check-ins weekly", "Revisit once at least 2 check-ins are on file"] },
 };
 
@@ -257,7 +266,7 @@ function InsightStat({ label, value, delta, color, icon: Icon }: {
       <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-1">
         <Icon className="h-3.5 w-3.5" />{label}
       </div>
-      <p className={cn("mt-3.5 font-mono text-[26px] font-medium tabular-nums tracking-[-0.02em]", valueText[color])}>{value}</p>
+      <p className={cn("mt-3.5 font-mono text-[21px] font-medium tabular-nums tracking-[-0.02em] sm:text-[26px]", valueText[color])}>{value}</p>
       {/* Sub-label. Held at font-medium (500) — the same weight as the value
           above — so it can never out-weigh the number it explains. Legibility
           comes from contrast, not weight: muted-1 is 9.16:1 on this surface vs
@@ -305,21 +314,23 @@ function ReflectionCard({ name, reflection }: { name: string; reflection: string
 
 // ── Left panel (queue) ────────────────────────────────────────────────────────
 
-function LeftPanel({ clients, selectedId, onSelect }: {
+function LeftPanel({ clients, selectedId, flaggedId, onSelect }: {
   clients: QueueClientData[];
   selectedId: string | null;
+  // The open client, when its analysis just came back with an attention flag.
+  flaggedId: string | null;
   onSelect: (id: string) => void;
 }) {
   const pending = clients.filter((c) => c.status === CHECK_IN_STATUS.Pending).length;
 
   // Relative-day labels ("Today"/"Yesterday") depend on the current time, so
   // enrich them only after mount — SSR and first paint stay time-only.
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
 
-  function queueFlag(status: CheckInStatus | 'none'): { label: string; color: FlagColor } {
+  function queueFlag({ status, needsLook }: QueueClientData): { label: string; color: FlagColor } {
     if (status === CHECK_IN_STATUS.Approved) return { label: "Approved",       color: "success" };
-    if (status === CHECK_IN_STATUS.Pending)  return { label: "Pending Review", color: "warning" };
+    if (needsLook)                           return { label: "Their words need a look", color: "warning" };
+    if (status === CHECK_IN_STATUS.Pending)  return { label: "Pending Review", color: "neutral" };
     return                                          { label: "No submission",  color: "neutral" };
   }
 
@@ -355,7 +366,7 @@ function LeftPanel({ clients, selectedId, onSelect }: {
         <div className="flex flex-col gap-1.5">
           {clients.map((client) => {
             const isSelected = client.id === selectedId;
-            const flag = queueFlag(client.status);
+            const flag = queueFlag({ ...client, needsLook: client.needsLook || client.id === flaggedId });
             return (
               <button
                 key={client.id}
@@ -420,7 +431,7 @@ function LoadingPanel({ name }: { name: string }) {
       </div>
       <div>
         <p className="text-sm font-bold text-text">Analysing {name}</p>
-        <p className="mt-1 text-xs text-muted-2">Running engine + Claude — this takes a few seconds</p>
+        <p className="mt-1 text-xs text-muted-2">Reading the check-in, this takes a few seconds</p>
       </div>
     </div>
   );
@@ -581,20 +592,20 @@ function ChangeNoteCard({ note }: { note: string | null }) {
   );
 }
 
-function NoDataPanel({ name, title = "No check-ins yet" }: { name: string; title?: string }) {
+function NoDataPanel({ name }: { name: string }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-bg px-8 text-center">
       <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-hair bg-surface">
         <Clock className="h-6 w-6 text-muted-2" />
       </div>
       <div>
-        <p className="text-sm font-bold text-text">{title}</p>
+        <p className="text-sm font-bold text-text">No check-ins yet</p>
         {/* One interpolated string rather than {name} followed by JSX text, so
             there are no adjacent text nodes whose separating space depends on
             JSX whitespace handling. Defensive only — the rendered output is
             identical. */}
         <p className="mt-1 max-w-sm text-xs text-muted-2">
-          {`${name} hasn't submitted enough check-ins yet for an analysis. The engine needs at least two to read a trend.`}
+          {`${name} hasn't sent a check-in yet. The first one is read as soon as it arrives.`}
         </p>
       </div>
     </div>
@@ -638,7 +649,8 @@ function AnalysisPanel({
   approved: boolean;
   showMacros: boolean;
 }) {
-  const { clientInput, latestCheckIn, previousWeight, firstCheckIn, synthesis, aiOutput, profileProposals } = data;
+  const { clientInput, latestCheckIn, previousWeight, firstCheckIn, synthesis, aiOutput, profileProposals, previousScores, previousApproval } = data;
+  const extraScores = SCORE_KEYS.filter((key) => latestCheckIn.scores[key] !== undefined);
   const { recommendation, flags, weight, adherence } = synthesis;
 
   // Editable macro state — pre-filled from AI proposal or current targets on manual open
@@ -653,6 +665,8 @@ function AnalysisPanel({
   const [editedMessage, setEditedMessage] = useState<string>(
     aiOutput.clientMessage ?? '',
   );
+  // Without the AI there is no draft, but the coach can still write one.
+  const showMessage = Boolean(aiOutput.clientMessage) || !aiOutput.generated;
   const messageValid = !aiOutput.clientMessage || editedMessage.trim().length > 0;
 
   // Validate before enabling Approve
@@ -673,8 +687,8 @@ function AnalysisPanel({
   // and a second, differently-derived percentage next to it would invite the
   // coach to reconcile two figures that answer different questions.
   // Rounded before the sign is read so a -0.04 kg drift renders "0.0", not "-0.0".
-  const weightDeltaKg = Number((latestCheckIn.weight - previousWeight).toFixed(1));
-  const weightDeltaLabel =
+  const weightDeltaKg = Number((latestCheckIn.weight - (previousWeight ?? latestCheckIn.weight)).toFixed(1));
+  const weightDeltaLabel = previousWeight === null ? "First check-in" :
     `${weightDeltaKg > 0 ? "+" : weightDeltaKg < 0 ? "-" : ""}` +
     `${Math.abs(weightDeltaKg).toFixed(1)} kg since last check-in`;
 
@@ -734,7 +748,7 @@ function AnalysisPanel({
           <div className="flex flex-wrap gap-2.5 text-xs">
             {[
               { label: "Goal", value: clientInput.goal, icon: Target, mono: false },
-              { label: "Protein target", value: `${clientInput.targetProtein} g/day`, icon: Activity, mono: true },
+              ...(showMacros ? [{ label: "Protein target", value: `${clientInput.targetProtein} g/day`, icon: Activity, mono: true }] : []),
               { label: "Submitted", value: new Date(latestCheckIn.date).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), icon: Clock, mono: true },
             ].map(({ label, value, icon: Icon, mono }) => (
               <div key={label} className="flex items-center gap-2 rounded-[10px] border border-hair bg-surface-deep px-3 py-2">
@@ -762,7 +776,7 @@ function AnalysisPanel({
             <span className={cn("ml-auto flex items-center gap-1.5 text-[12px] font-semibold", isReview ? "text-red" : "text-green")}>
               {isReview
                 ? <><AlertTriangle className="h-3.5 w-3.5" />Safety flag active</>
-                : <><ShieldCheck className="h-3.5 w-3.5" />Engine passed</>
+                : <><ShieldCheck className="h-3.5 w-3.5" />No safety flags</>
               }
             </span>
           </div>
@@ -808,13 +822,30 @@ function AnalysisPanel({
             )}
           </div>
 
-          {/* All-time weight context — display only, never a verdict input */}
-          <div>
+          {extraScores.length > 0 && (
+            <dl className="flex flex-wrap gap-2.5">
+              {extraScores.map((key) => (
+                <div key={key} title={SCORES[key].scale} className="flex items-baseline gap-2 rounded-[10px] border border-hair bg-surface px-3.5 py-2.5">
+                  <dt className="text-[12.5px] text-muted-1">{SCORES[key].label}</dt>
+                  <dd className="font-mono text-[13.5px] font-semibold text-text">
+                    {latestCheckIn.scores[key]}{SCORES[key].unit}
+                    {previousScores[key] !== undefined && previousScores[key] !== latestCheckIn.scores[key] && (
+                      <span className="ml-1.5 font-medium text-muted-2">was {previousScores[key]}</span>
+                    )}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
+
+          {/* All-time weight context — display only, never a verdict input.
+              Nothing to compare on a first check-in. */}
+          {previousWeight !== null && <div>
             <p className="text-sm font-medium text-text">{totalChangeLabel}</p>
             <p className="mt-0.5 text-xs text-muted-2">
               Context only — the weekly recommendation is based on the 28-day trend, not this figure.
             </p>
-          </div>
+          </div>}
 
           {/* Safety / warning flags (if any) */}
           {flags.length > 0 && (
@@ -849,6 +880,17 @@ function AnalysisPanel({
 
           {/* Client's raw reflection — their own words, shown above the AI's take */}
           <ReflectionCard name={clientInput.name} reflection={latestCheckIn.clientReflection} />
+
+          {previousApproval && (
+            <section aria-label="Message you approved before">
+              <div className="rounded-2xl border border-[color-mix(in_oklab,var(--amber)_26%,transparent)] bg-surface p-[18px]">
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber">
+                  You approved this message before the check-in was edited
+                </p>
+                <p className="whitespace-pre-wrap text-[13.5px] leading-[1.6] text-text/90">{previousApproval}</p>
+              </div>
+            </section>
+          )}
 
           {/* AI Synthesis card — the one hero: accent gradient + radial glow marks
               it, everything else stays on neutral surfaces. */}
@@ -897,8 +939,8 @@ function AnalysisPanel({
                     <Zap className="h-[17px] w-[17px]" strokeWidth={1.9} />
                   </div>
                   <div>
-                    <h2 id="recommendation-heading" className="text-sm font-bold text-text">AI Recommendation</h2>
-                    <p className="text-[11.5px] text-muted-1">Proposed plan for next microcycle</p>
+                    <h2 id="recommendation-heading" className="text-sm font-bold text-text">Recommendation</h2>
+                    <p className="text-[11.5px] text-muted-1">What the numbers suggest</p>
                   </div>
                 </div>
                 <div className={cn(
@@ -1024,7 +1066,7 @@ function AnalysisPanel({
 
               {/* No proposal & not manually editing — hold current targets. Derived
                   purely from existing state (editedMacros); no fabricated data. */}
-              {!editedMacros && (
+              {!editedMacros && showMacros && (
                 <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-hair bg-surface-deep px-4 py-3 text-[13px] text-muted-1">
                   <CheckCircle2 className="h-[15px] w-[15px] shrink-0 text-green" />
                   No macro change proposed this week — hold current targets.
@@ -1032,11 +1074,11 @@ function AnalysisPanel({
               )}
 
               {/* Client message — editable before approving */}
-              {aiOutput.clientMessage && (
+              {showMessage && (
                 <div className="mt-4 rounded-xl border border-hair bg-surface-deep p-4">
                   <div className="mb-2.5 flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.06em] text-[#C7CDD6]">
-                      <MessageSquare className="h-3.5 w-3.5" />Client message — edit before approving
+                      <MessageSquare className="h-3.5 w-3.5" />{aiOutput.clientMessage ? "Client message — edit before approving" : "Client message — write your own, or leave it empty"}
                     </div>
                     <span className="font-mono text-[11px] tabular-nums text-muted-2">
                       {editedMessage.length}/1000
@@ -1101,7 +1143,7 @@ function AnalysisPanel({
           <div className="flex shrink-0 items-center gap-2.5">
             {/* Hidden when AI already proposed macros (fields already visible)
                 or after approval — only needed for the no-proposal case */}
-            {!recommendation.proposedMacros && !approved && (
+            {showMacros && !recommendation.proposedMacros && !approved && (
               <button
                 type="button"
                 onClick={() => {
@@ -1163,8 +1205,10 @@ function AnalysisPanel({
 function ApprovedPanel({
   client,
   savedAnalysis,
+  showMacros,
 }: {
   client: QueueClientData;
+  showMacros: boolean;
   savedAnalysis: NonNullable<QueueClientData['savedAnalysis']>;
 }) {
   return (
@@ -1261,11 +1305,11 @@ function ApprovedPanel({
             </section>
           )}
 
-          {/* Macro targets */}
-          <section>
+          {/* The client's targets now: approving stores new ones, not a copy. */}
+          {showMacros && <section>
             <div className="rounded-2xl border border-hair bg-surface p-[22px] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
               <div className="mb-4 flex items-center gap-2 text-sm font-bold text-text">
-                <Target className="h-4 w-4 text-muted-2" strokeWidth={2} />Macro targets at approval
+                <Target className="h-4 w-4 text-muted-2" strokeWidth={2} />Current macro targets
               </div>
               <div className="grid grid-cols-3 gap-3">
                 {[
@@ -1281,7 +1325,7 @@ function ApprovedPanel({
                 ))}
               </div>
             </div>
-          </section>
+          </section>}
 
         </div>
       </div>
@@ -1346,10 +1390,6 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
   // setState synchronously (which would trigger a cascading render).
   const [loading, setLoading] = useState(autoFetchOnMount);
   const [error, setError] = useState<string | null>(null);
-  // The route's < 2 check-ins 400 (code INSUFFICIENT_DATA) is an ordinary
-  // state — a new client, or a coach deleted down to one check-in — so it
-  // renders as the neutral NoDataPanel, never the red ErrorPanel.
-  const [insufficientData, setInsufficientData] = useState(false);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [approving, setApproving] = useState(false);
   const [approved, setApproved] = useState(false);
@@ -1363,7 +1403,7 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
     if (!selectedId) return;
     const client = localQueue.find((c) => c.id === selectedId);
     if (client?.status === CHECK_IN_STATUS.Approved) return;
-    // No check-ins on file — the route would 400 on its < 2 guard. Skip the
+    // No check-ins on file — nothing to analyse. Skip the
     // request entirely; NoDataPanel renders from queue state alone.
     if (client?.status === 'none') return;
 
@@ -1381,8 +1421,7 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
       .then(({ ok, json }) => {
         if (ignore) return;
         if (!ok) {
-          if (json.code === 'INSUFFICIENT_DATA') setInsufficientData(true);
-          else setError(json.error ?? "An unexpected error occurred.");
+          setError(json.error ?? "An unexpected error occurred.");
         }
         else setAnalysis(json as AnalysisResult);
       })
@@ -1416,7 +1455,6 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
     // their saved analysis, so no AI call is made.
     const isApproved = client?.status === CHECK_IN_STATUS.Approved;
     setError(null);
-    setInsufficientData(false);
     setAnalysis(null);
     setApproved(false);
     setLoading(!isApproved);
@@ -1427,7 +1465,6 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
     setSelectedId(null);
     window.history.replaceState(null, '', '/ai-check-ins');
     setError(null);
-    setInsufficientData(false);
     setAnalysis(null);
     setApproved(false);
     setLoading(false);
@@ -1436,6 +1473,9 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
   // POST to approve the current check-in
   const handleApprove = async (confirmedMacros: ConfirmedMacros | null, clientMessage: string) => {
     if (!analysis) return;
+    const coachSummary = analysis.aiOutput.generated
+      ? analysis.aiOutput.coachSummary
+      : "Approved without an AI summary.";
     setApproving(true);
     try {
       const res = await fetch("/api/checkin-approve", {
@@ -1443,9 +1483,12 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           checkInId:    analysis.latestCheckInId,
-          coachSummary: analysis.aiOutput.coachSummary,
+          coachSummary,
           clientMessage,
           confirmedMacros,
+          // What the coach read. The server refuses if the client changed it since.
+          seenReflection: analysis.latestCheckIn.clientReflection,
+          seenWeight:     analysis.latestCheckIn.weight,
           attention:    analysis.aiOutput.attention,
         }),
       });
@@ -1458,9 +1501,10 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
             return {
               ...c,
               status: CHECK_IN_STATUS.Approved,
+              needsLook: false,
               savedAnalysis: {
                 checkInId:        analysis.latestCheckInId,
-                coachSummary:     analysis.aiOutput.coachSummary,
+                coachSummary,
                 clientMessage,
                 clientReflection: analysis.latestCheckIn.clientReflection,
                 changeNote:       analysis.latestCheckIn.changeNote,
@@ -1507,6 +1551,7 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
         <LeftPanel
           clients={localQueue}
           selectedId={selectedId}
+          flaggedId={analysis?.aiOutput.attention && !approved ? analysis.clientInput.id : null}
           onSelect={handleSelect}
         />
 
@@ -1516,17 +1561,13 @@ export function AICheckInsClient({ queueClients, showMacros }: { queueClients: Q
             "Analysing… Running engine + Claude" for work that never happens. */}
         {selectedClient?.status === 'none' ? (
           <NoDataPanel name={selectedClient.name} />
-        ) : insufficientData ? (
-          // One check-in on file: the route 400s with INSUFFICIENT_DATA. Same
-          // neutral panel as zero check-ins, with a title that fits the count.
-          <NoDataPanel name={selectedClient?.name ?? "This client"} title="Not enough check-ins yet" />
         ) : loading ? (
           <LoadingPanel name={selectedClient?.name ?? "client"} />
         ) : error ? (
           <ErrorPanel message={error} />
         ) : selectedClient?.status === CHECK_IN_STATUS.Approved ? (
           selectedClient.savedAnalysis ? (
-            <ApprovedPanel client={selectedClient} savedAnalysis={selectedClient.savedAnalysis} />
+            <ApprovedPanel client={selectedClient} savedAnalysis={selectedClient.savedAnalysis} showMacros={showMacros} />
           ) : (
             <ApprovedFallbackPanel client={selectedClient} />
           )

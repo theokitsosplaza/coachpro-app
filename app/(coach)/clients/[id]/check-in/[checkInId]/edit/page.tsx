@@ -2,8 +2,13 @@ import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
 import { verifyCoachSession } from '@/lib/dal'
 import { CHECK_IN_STATUS } from '@/lib/check-in-status'
+import { mergeCoachConfig } from '@/lib/coach-config'
+import { parseScores } from '@/lib/scores'
 import { parseCoachQuestions, parseAnswerSet, isExplicitlyMale } from '@/lib/questionnaire'
 import { CheckInEditForm } from './CheckInEditForm'
+
+// Saving reads the latest check-in again after the response.
+export const maxDuration = 60
 
 export default async function EditCheckInPage({
   params,
@@ -34,6 +39,7 @@ export default async function EditCheckInPage({
       cycleAffected: true,
       clientReflection: true,
       changeNote: true,
+      scores: true,
       date: true,
     },
   })
@@ -49,12 +55,16 @@ export default async function EditCheckInPage({
       parseAnswerSet(client.questionnaireAnswers),
     ) || checkIn.cycleAffected
 
+  const config = mergeCoachConfig(coach.config)
+
   return (
     <CheckInEditForm
+      nutrition={config.showMacros}
+      scores={config.scores}
       clientId={clientId}
       clientName={client.name}
       showCycleFlag={showCycleFlag}
-      checkIn={checkIn}
+      checkIn={{ ...checkIn, scores: parseScores(checkIn.scores) }}
       wasApproved={checkIn.status === CHECK_IN_STATUS.Approved}
     />
   )

@@ -4,7 +4,8 @@ import { useActionState, useState } from "react";
 import Link from "next/link";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { updateCoachCheckIn, deleteCoachCheckIn } from "./actions";
-import type { CheckInFormErrors } from "@/lib/check-in-validation";
+import { MAX_REFLECTION_LENGTH, type CheckInFormErrors } from "@/lib/check-in-validation";
+import { SCORES, type ScoreKey, type Scores } from "@/lib/scores";
 import { buttonClass } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -17,6 +18,7 @@ type CheckInValues = {
   loggedFats: number
   sleepScore: number
   fatigueScore: number
+  scores: Scores
   cycleAffected: boolean
   clientReflection: string
   changeNote: string | null
@@ -31,6 +33,9 @@ type Props = {
   // carry the flag (an existing flag keeps the control visible so saving the
   // form can never silently clear it).
   showCycleFlag: boolean
+  // From the coach's settings: food on the form or not, and the extra scores.
+  nutrition: boolean
+  scores: ScoreKey[]
 }
 
 function FieldError({ msg }: { msg?: string }) {
@@ -56,7 +61,7 @@ function toDayInputValue(d: Date): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
 }
 
-export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, showCycleFlag }: Props) {
+export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, showCycleFlag, nutrition, scores }: Props) {
   const boundAction = updateCoachCheckIn.bind(null, clientId, checkIn.id);
   const [errors, action, isPending] = useActionState<CheckInFormErrors, FormData>(
     boundAction,
@@ -98,6 +103,11 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
     }
   }
 
+  // React resets the form after a server action. What was typed comes back with
+  // the errors, so a mistake in one field never costs the others.
+  const typed = (name: string, initial: string | number | undefined) =>
+    errors._values ? errors._values[name] ?? "" : String(initial ?? "");
+
   return (
     <div className="mx-auto max-w-2xl px-6 py-8">
       <div className="mb-8 flex items-start justify-between gap-4">
@@ -118,7 +128,7 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
 
       {wasApproved && (
         <div className="mb-5 rounded-[10px] border border-[color-mix(in_oklab,var(--amber)_28%,transparent)] bg-[color-mix(in_oklab,var(--amber)_11%,transparent)] px-4 py-3 text-sm text-amber">
-          This check-in was already approved. Saving will reset it to <strong>Pending</strong> and clear the AI synthesis so you can re-run it.
+          This check-in was already approved. Saving puts it back to <strong>Pending</strong> and reads it again. The message you approved is kept, and shown next to the new draft.
         </div>
       )}
 
@@ -146,7 +156,7 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
             <input
               id="date" name="date" type="date"
               min="2020-01-01" max={toDayInputValue(new Date())}
-              defaultValue={toDayInputValue(checkIn.date)}
+              defaultValue={typed("date", toDayInputValue(checkIn.date))}
               disabled={isPending}
               className={cn(inputBase, "border-hair-2", errors.date && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
             />
@@ -164,9 +174,9 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
               Weight (kg) <span className="text-red">*</span>
             </label>
             <input
-              id="weight" name="weight" type="number" step="0.1" min="30" max="300"
+              id="weight" name="weight" type="text" inputMode="decimal"
               placeholder="e.g. 72.4"
-              defaultValue={checkIn.weight}
+              defaultValue={typed("weight", checkIn.weight)}
               disabled={isPending}
               className={cn(inputBase, "border-hair-2", errors.weight && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
             />
@@ -175,6 +185,7 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
         </div>
 
         {/* ── Nutrition Log ─────────────────────────────────────── */}
+        {nutrition && (
         <div className="rounded-2xl border border-hair bg-surface p-6 space-y-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
           <div>
             <h2 className="text-[11px] font-semibold uppercase tracking-[0.1em] text-muted-1">
@@ -195,9 +206,9 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
                   {label} <span className="text-red">*</span>
                 </label>
                 <input
-                  id={id} name={id} type="number" min="0" max="1000"
+                  id={id} name={id} type="text" inputMode="numeric"
                   placeholder="0"
-                  defaultValue={defaultVal}
+                  defaultValue={typed(id, defaultVal)}
                   disabled={isPending}
                   className={cn(inputBase, "border-hair-2", error && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
                 />
@@ -206,6 +217,7 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
             ))}
           </div>
         </div>
+        )}
 
         {/* ── Wellbeing ─────────────────────────────────────────── */}
         <div className="rounded-2xl border border-hair bg-surface p-6 space-y-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
@@ -223,9 +235,9 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
                 Sleep Quality <span className="text-red">*</span>
               </label>
               <input
-                id="sleepScore" name="sleepScore" type="number" min="1" max="10" step="1"
+                id="sleepScore" name="sleepScore" type="text" inputMode="numeric"
                 placeholder="1–10"
-                defaultValue={checkIn.sleepScore}
+                defaultValue={typed("sleepScore", checkIn.sleepScore)}
                 disabled={isPending}
                 className={cn(inputBase, "border-hair-2", errors.sleepScore && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
               />
@@ -237,15 +249,30 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
                 Fatigue Level <span className="text-red">*</span>
               </label>
               <input
-                id="fatigueScore" name="fatigueScore" type="number" min="1" max="10" step="1"
+                id="fatigueScore" name="fatigueScore" type="text" inputMode="numeric"
                 placeholder="1–10"
-                defaultValue={checkIn.fatigueScore}
+                defaultValue={typed("fatigueScore", checkIn.fatigueScore)}
                 disabled={isPending}
                 className={cn(inputBase, "border-hair-2", errors.fatigueScore && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
               />
               <p className="mt-1 text-xs text-muted-2">1 = fresh · 10 = exhausted</p>
               <FieldError msg={errors.fatigueScore} />
             </div>
+            {scores.map((key) => (
+              <div key={key}>
+                <label htmlFor={`score-${key}`} className="block text-sm font-medium text-text mb-1.5">
+                  {SCORES[key].label}
+                </label>
+                <input
+                  id={`score-${key}`} name={`score-${key}`} type="text" inputMode="numeric"
+                  defaultValue={typed(`score-${key}`, checkIn.scores[key])}
+                  disabled={isPending}
+                  className={cn(inputBase, "border-hair-2", errors.scores?.[key] && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
+                />
+                <p className="mt-1 text-xs text-muted-2">{SCORES[key].scale}</p>
+                <FieldError msg={errors.scores?.[key]} />
+              </div>
+            ))}
           </div>
         </div>
 
@@ -268,7 +295,8 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
             <textarea
               id="clientReflection" name="clientReflection" rows={6}
               placeholder="e.g. their WhatsApp message or what they told you in person — in their words, not yours."
-              defaultValue={checkIn.clientReflection}
+              maxLength={MAX_REFLECTION_LENGTH}
+              defaultValue={typed("clientReflection", checkIn.clientReflection)}
               disabled={isPending}
               className={cn(textareaBase, "border-hair-2", errors.clientReflection && "border-red focus:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
             />
@@ -298,7 +326,7 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
             <textarea
               id="changeNote" name="changeNote" rows={3} maxLength={500}
               placeholder="e.g. Started a new warehouse job — on his feet 10 hours a day. Stopped creatine."
-              defaultValue={checkIn.changeNote ?? ""}
+              defaultValue={typed("changeNote", checkIn.changeNote ?? "")}
               disabled={isPending}
               className={cn(textareaBase, "border-hair-2", errors.changeNote && "border-red focus:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
             />
@@ -314,7 +342,7 @@ export function CheckInEditForm({ clientId, clientName, checkIn, wasApproved, sh
               type="checkbox"
               name="cycleAffected"
               value="on"
-              defaultChecked={checkIn.cycleAffected}
+              defaultChecked={errors._values ? errors._values.cycleAffected === "on" : checkIn.cycleAffected}
               disabled={isPending}
               className="mt-0.5 h-4 w-4 cursor-pointer rounded accent-[var(--accent)]"
             />

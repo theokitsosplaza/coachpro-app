@@ -1,13 +1,15 @@
 'use server';
 import type { User } from '@supabase/supabase-js';
 import type { Prisma } from '@prisma/client';
+import { after } from 'next/server';
 import { verifyCoachSession } from '@/lib/dal';
 import { prisma } from '@/lib/prisma';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { findAuthUserByEmail } from '@/lib/supabase/find-auth-user';
 import { validateQuestions } from '@/lib/questionnaire';
-import { mergeCoachConfig, type CoachConfig } from '@/lib/coach-config';
+import { analysePending } from '@/lib/analysis';
+import { changesAnalysis, mergeCoachConfig, type CoachConfig } from '@/lib/coach-config';
 import { CHECK_IN_STATUS } from '@/lib/check-in-status';
 
 // ── saveCoachQuestionnaire ────────────────────────────────────────────────────
@@ -47,6 +49,8 @@ export async function saveCoachQuestionnaire(
     return { error: 'Something went wrong saving the questionnaire. Please try again.' };
   }
 
+  after(() => analysePending(coach.id));
+
   return { success: true };
 }
 
@@ -58,7 +62,7 @@ export async function updateCoachProfile(fields: {
 }) {
   const coach = await verifyCoachSession();
 
-  const email = fields.email.trim();
+  const email = normalizeEmail(fields.email);
   if (!email) throw new Error('Email is required.');
 
   // Coaches sign in via signInWithPassword against their SUPABASE AUTH email
@@ -71,7 +75,7 @@ export async function updateCoachProfile(fields: {
     // Fail fast if another coach already owns this email (Coach.email is @unique),
     // BEFORE touching Supabase auth — so we never half-apply the change.
     const clash = await prisma.coach.findFirst({
-      where: { email, NOT: { id: coach.id } },
+      where: { email: { equals: email, mode: 'insensitive' }, NOT: { id: coach.id } },
       select: { id: true },
     });
     if (clash) throw new Error('That email is already in use by another account.');
@@ -139,29 +143,30 @@ export async function saveCoachConfig(raw: unknown): Promise<SaveConfigState> {
   // client payload can never persist a bad shape — the stored value is always
   // a clean, total CoachConfig.
   const config: CoachConfig = mergeCoachConfig(raw);
+  // The default language for new clients, say, changes nothing the AI wrote.
+  const outdated = changesAnalysis(mergeCoachConfig(coach.config), config);
 
   try {
-    // showMacros and draftClientMessage both gate the PROMPT, so every cached
-    // aiSynthesis for this coach's clients was generated under the OLD config
-    // and is now stale. Clear non-approved caches for all of them in the SAME
-    // transaction (the questionnaire answers-write pattern): both writes land
-    // or neither does. Approved history stays frozen. (defaultClientLanguage
-    // doesn't affect existing analyses, but clearing unconditionally is simpler
-    // and always correct.)
+    // Analyses written under the old settings go in the same transaction, so
+    // both writes land or neither does. Approved ones are kept as they are.
     await prisma.$transaction([
       prisma.coach.update({
         where: { id: coach.id },
         data:  { config: config as unknown as Prisma.InputJsonValue },
       }),
-      prisma.checkIn.updateMany({
-        where: { status: { not: CHECK_IN_STATUS.Approved }, client: { coachId: coach.id } },
-        data:  { aiSynthesis: null },
-      }),
+      ...(outdated
+        ? [prisma.checkIn.updateMany({
+            where: { status: { not: CHECK_IN_STATUS.Approved }, client: { coachId: coach.id } },
+            data:  { aiSynthesis: null },
+          })]
+        : []),
     ]);
   } catch (err) {
     console.error('[saveCoachConfig]', err);
     return { error: 'Something went wrong saving your configuration. Please try again.' };
   }
+
+  if (outdated) after(() => analysePending(coach.id));
 
   return { success: true };
 }

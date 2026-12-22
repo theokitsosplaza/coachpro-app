@@ -1,14 +1,11 @@
 import Link from 'next/link'
 import { MessageSquare } from 'lucide-react'
-import { verifyClientSession } from '@/lib/dal'
+import { getClientCoachConfig, verifyClientSession } from '@/lib/dal'
+import { formatDate, getDictionary, toLanguage, type Language } from '@/lib/i18n/languages'
 import { prisma } from '@/lib/prisma'
 import { CHECK_IN_STATUS } from '@/lib/check-in-status'
 
 // ── Weight trend chart (server-rendered SVG) ──────────────────────────────────
-
-function formatChartDate(d: Date): string {
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-}
 
 const C_W = 600
 const C_H = 160
@@ -16,7 +13,8 @@ const C_PAD = { top: 16, right: 16, bottom: 32, left: 52 }
 const C_CW = C_W - C_PAD.left - C_PAD.right
 const C_CH = C_H - C_PAD.top - C_PAD.bottom
 
-function WeightChart({ checkIns }: { checkIns: Array<{ date: Date; weight: number }> }) {
+function WeightChart({ checkIns, language }: { checkIns: Array<{ date: Date; weight: number }>; language: Language }) {
+  const t = getDictionary(language).portal.home
   if (checkIns.length === 0) return null
 
   const sorted = [...checkIns].sort((a, b) => a.date.getTime() - b.date.getTime())
@@ -28,10 +26,10 @@ function WeightChart({ checkIns }: { checkIns: Array<{ date: Date; weight: numbe
         style={{ boxShadow: 'var(--shadow-card)' }}
       >
         <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-secondary">
-          Weight Trend
+          {t.weightTrend}
         </p>
         <div className="flex h-24 items-center justify-center text-sm text-muted-foreground">
-          Need at least 2 check-ins to show your trend.
+          {t.needTwo}
         </div>
       </section>
     )
@@ -59,7 +57,8 @@ function WeightChart({ checkIns }: { checkIns: Array<{ date: Date; weight: numbe
     'Z',
   ].join(' ')
 
-  const yTicks = [maxW, (minW + maxW) / 2, minW].map((w) => ({
+  // A flat line would give the same tick three times.
+  const yTicks = [...new Set([maxW, (minW + maxW) / 2, minW])].map((w) => ({
     w,
     y: yAt(w),
     label: w.toFixed(1),
@@ -77,18 +76,16 @@ function WeightChart({ checkIns }: { checkIns: Array<{ date: Date; weight: numbe
       style={{ boxShadow: 'var(--shadow-card)' }}
     >
       <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-secondary">
-        Weight Trend
-        <span className="ml-2 font-normal normal-case opacity-60">
-          {n} check-in{n !== 1 ? 's' : ''}
-        </span>
+        {t.weightTrend}
+        <span className="ml-2 font-normal normal-case opacity-60">{n} check-ins</span>
       </p>
       <svg
         viewBox={`0 0 ${C_W} ${C_H}`}
         className="w-full overflow-visible"
         role="img"
-        aria-label="Your weight over time"
+        aria-label={t.weightTrend}
       >
-        <title>Your weight over time</title>
+        <title>{t.weightTrend}</title>
 
         {yTicks.map(({ w, y }) => (
           <line
@@ -149,7 +146,7 @@ function WeightChart({ checkIns }: { checkIns: Array<{ date: Date; weight: numbe
             fontSize="10"
             style={{ fill: 'var(--muted-foreground)' }}
           >
-            {formatChartDate(sorted[i].date)}
+            {formatDate(sorted[i].date, language)}
           </text>
         ))}
       </svg>
@@ -161,6 +158,9 @@ function WeightChart({ checkIns }: { checkIns: Array<{ date: Date; weight: numbe
 
 export default async function PortalPage() {
   const client = await verifyClientSession()
+  const { showMacros } = await getClientCoachConfig(client.coachId)
+  const language = toLanguage(client.language)
+  const { home: t, form, goals, phases } = getDictionary(language).portal
 
   const [allCheckIns, latestMacros, latestApproved] = await Promise.all([
     prisma.checkIn.findMany({
@@ -209,7 +209,7 @@ export default async function PortalPage() {
     const progress = (isLoss && delta < 0) || (isGain && delta > 0)
     const setback  = (isLoss && delta > 0) || (isGain && delta < 0)
     deltaArrow = delta < 0 ? '↓' : delta > 0 ? '↑' : '→'
-    deltaAbs   = `${Math.abs(delta).toFixed(1)} kg since last check-in`
+    deltaAbs   = t.sinceLast(Math.abs(delta).toFixed(1))
     deltaClass = progress ? 'text-status-green' : setback ? 'text-warning' : 'text-muted-foreground'
   }
 
@@ -229,8 +229,9 @@ export default async function PortalPage() {
     totalChangeClass = progress ? 'text-status-green' : setback ? 'text-warning' : 'text-muted-foreground'
   }
 
-  const totalCalories =
-    client.targetProtein * 4 + client.targetCarbs * 4 + client.targetFats * 9
+  const totalCalories = Math.round(
+    client.targetProtein * 4 + client.targetCarbs * 4 + client.targetFats * 9,
+  )
 
   const firstName = client.name.split(' ')[0]
 
@@ -255,12 +256,12 @@ export default async function PortalPage() {
       {/* ── Hero ───────────────────────────────────────────────────────────── */}
       <div className="pb-1 pt-1">
         <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">
-          Welcome back, {firstName}
+          {t.welcome(firstName)}
         </h1>
         <p className="mt-1.5 text-sm text-muted-foreground">
-          <span className="font-medium text-foreground">{client.currentPhase}</span>
+          <span className="font-medium text-foreground">{phases[client.currentPhase] ?? client.currentPhase}</span>
           {' · '}
-          {client.goal}
+          {goals[client.goal] ?? client.goal}
         </p>
       </div>
 
@@ -273,20 +274,23 @@ export default async function PortalPage() {
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-accent">
               <MessageSquare className="h-3.5 w-3.5" />
-              Message from your coach
+              {t.coachMessage}
             </div>
             {coachMessageDate && (
               <span className="text-xs text-muted-foreground">
-                {coachMessageDate.toLocaleDateString('en-GB', {
-                  day: 'numeric',
-                  month: 'short',
-                  year: 'numeric',
-                })}
+                {formatDate(coachMessageDate, language, 'long')}
               </span>
             )}
           </div>
-          <p className="text-sm leading-relaxed text-foreground/90">{coachMessage}</p>
+          <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/90">{coachMessage}</p>
         </section>
+      )}
+
+      {/* A client who has just sent one should see that it arrived. */}
+      {latestCheckIn?.status === CHECK_IN_STATUS.Pending && (
+        <p className="rounded-2xl border border-border bg-surface-1 px-5 py-4 text-sm text-muted-foreground">
+          {t.waiting}
+        </p>
       )}
 
       {/* ── Progress ───────────────────────────────────────────────────────── */}
@@ -296,7 +300,7 @@ export default async function PortalPage() {
           style={{ boxShadow: 'var(--shadow-card)' }}
         >
           <p className="mb-4 text-[11px] font-semibold uppercase tracking-[0.14em] text-secondary">
-            Progress
+            {t.progress}
           </p>
           <div className="grid grid-cols-3 gap-4 text-center">
             <div>
@@ -304,14 +308,14 @@ export default async function PortalPage() {
                 {startingCheckIn!.weight}
                 <span className="ml-0.5 text-xs font-normal text-muted-foreground">kg</span>
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">Starting</p>
+              <p className="mt-1 text-xs text-muted-foreground">{t.starting}</p>
             </div>
             <div>
               <p className="font-mono text-2xl font-bold tabular-nums text-foreground">
                 {latestCheckIn.weight}
                 <span className="ml-0.5 text-xs font-normal text-muted-foreground">kg</span>
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">Current</p>
+              <p className="mt-1 text-xs text-muted-foreground">{t.current}</p>
             </div>
             <div>
               {totalChangeVal ? (
@@ -322,7 +326,7 @@ export default async function PortalPage() {
               ) : (
                 <p className="font-mono text-2xl font-bold tabular-nums text-muted-foreground">—</p>
               )}
-              <p className="mt-1 text-xs text-muted-foreground">Total Change</p>
+              <p className="mt-1 text-xs text-muted-foreground">{t.totalChange}</p>
             </div>
           </div>
         </section>
@@ -334,7 +338,7 @@ export default async function PortalPage() {
         style={{ boxShadow: 'var(--shadow-card)' }}
       >
         <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-secondary">
-          Latest Weigh-in
+          {t.latestWeighIn}
         </p>
         {latestCheckIn ? (
           <div className="flex items-end justify-between gap-4">
@@ -349,66 +353,63 @@ export default async function PortalPage() {
                 </p>
               ) : (
                 <p className="mt-2 text-sm text-muted-foreground">
-                  First check-in — keep it up!
+                  {t.firstCheckIn}
                 </p>
               )}
             </div>
             <p className="shrink-0 text-sm text-muted-foreground">
-              {latestCheckIn.date.toLocaleDateString('en-GB', {
-                day: 'numeric',
-                month: 'short',
-                year: 'numeric',
-              })}
+              {formatDate(latestCheckIn.date, language, 'long')}
             </p>
           </div>
         ) : (
           <div className="flex h-16 items-center">
             <p className="text-sm text-muted-foreground">
-              No check-ins yet — your first one will appear here.
+              {t.noneYet}
             </p>
           </div>
         )}
       </section>
 
       {/* ── Weight trend chart ─────────────────────────────────────────────── */}
-      <WeightChart checkIns={chartCheckIns} />
+      <WeightChart checkIns={chartCheckIns} language={language} />
 
       {/* ── Daily targets ──────────────────────────────────────────────────── */}
+      {showMacros && totalCalories > 0 && (
       <section
         className="rounded-2xl border border-border-strong bg-surface-2 p-5"
         style={{ boxShadow: 'var(--shadow-card)' }}
       >
         <p className="mb-4 text-[11px] font-semibold uppercase tracking-[0.14em] text-secondary">
-          Daily Targets
+          {t.dailyTargets}
         </p>
 
         <div className="grid grid-cols-3 gap-3">
-          <div className="rounded-xl bg-surface-3 px-3 py-3.5 text-center">
+          <div className="rounded-xl bg-surface-3 px-1.5 py-3.5 text-center">
             <p className="font-mono text-2xl font-bold tabular-nums text-macro-protein">
               {client.targetProtein}
               <span className="ml-0.5 text-xs font-normal text-muted-foreground">g</span>
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">Protein</p>
+            <p className="mt-1 text-xs text-muted-foreground">{form.protein}</p>
           </div>
-          <div className="rounded-xl bg-surface-3 px-3 py-3.5 text-center">
+          <div className="rounded-xl bg-surface-3 px-1.5 py-3.5 text-center">
             <p className="font-mono text-2xl font-bold tabular-nums text-macro-carbs">
               {client.targetCarbs}
               <span className="ml-0.5 text-xs font-normal text-muted-foreground">g</span>
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">Carbs</p>
+            <p className="mt-1 text-xs text-muted-foreground">{form.carbs}</p>
           </div>
-          <div className="rounded-xl bg-surface-3 px-3 py-3.5 text-center">
+          <div className="rounded-xl bg-surface-3 px-1.5 py-3.5 text-center">
             <p className="font-mono text-2xl font-bold tabular-nums text-macro-fats">
               {client.targetFats}
               <span className="ml-0.5 text-xs font-normal text-muted-foreground">g</span>
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">Fats</p>
+            <p className="mt-1 text-xs text-muted-foreground">{form.fats}</p>
           </div>
         </div>
 
 
         <div className="mt-3 flex items-center justify-between border-t border-border pt-3">
-          <p className="text-sm text-muted-foreground">Total</p>
+          <p className="text-sm text-muted-foreground">{t.total}</p>
           <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
             {totalCalories}
             <span className="ml-1 text-xs font-normal text-muted-foreground">kcal</span>
@@ -417,40 +418,36 @@ export default async function PortalPage() {
 
         {latestMacros && (
           <p className="mt-3 text-xs text-muted-foreground">
-            Last updated{' '}
-            {latestMacros.changedAt.toLocaleDateString('en-GB', {
-              day: 'numeric',
-              month: 'short',
-              year: 'numeric',
-            })}
+            {t.lastUpdated(formatDate(latestMacros.changedAt, language, 'long'))}
           </p>
         )}
       </section>
+      )}
 
       {/* ── Check-in history ───────────────────────────────────────────────── */}
       <section>
         <div className="mb-3 flex items-center justify-between">
           <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-secondary">
-            Recent Check-ins
+            {t.recent}
           </p>
           <Link
             href="/portal/check-in"
             className="text-xs font-medium text-accent transition-colors hover:text-accent/80"
           >
-            Submit check-in →
+            {t.submit} →
           </Link>
         </div>
         {recentCheckIns.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border bg-surface-1 px-6 py-10 text-center">
-            <p className="text-sm font-medium text-foreground">Start tracking your progress</p>
+            <p className="text-sm font-medium text-foreground">{t.startTitle}</p>
             <p className="mt-1 text-sm text-muted-foreground">
-              Submit your first check-in to see your stats here.
+              {t.startBody}
             </p>
             <Link
               href="/portal/check-in"
               className="mt-4 inline-flex items-center justify-center rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground shadow-sm shadow-accent/20 transition-colors hover:bg-accent/90"
             >
-              Submit your first check-in
+              {t.startButton}
             </Link>
           </div>
         ) : (
@@ -467,25 +464,21 @@ export default async function PortalPage() {
               >
                 <div>
                   <p className="text-sm font-medium text-foreground">
-                    {ci.date.toLocaleDateString('en-GB', {
-                      day: 'numeric',
-                      month: 'short',
-                      year: 'numeric',
-                    })}
+                    {formatDate(ci.date, language, 'long')}
                   </p>
                   <div className="mt-1 flex items-center gap-3">
                     <span className="text-xs text-muted-foreground">
-                      Sleep {ci.sleepScore}/10
+                      {t.sleep} {ci.sleepScore}/10
                     </span>
                     <span className="text-xs text-muted-foreground">
-                      Fatigue {ci.fatigueScore}/10
+                      {t.fatigue} {ci.fatigueScore}/10
                     </span>
                     {ci.status !== CHECK_IN_STATUS.Approved && (
                       <Link
                         href={`/portal/check-in/${ci.id}/edit`}
                         className="text-xs font-medium text-accent transition-colors hover:text-accent/80"
                       >
-                        Edit
+                        {t.edit}
                       </Link>
                     )}
                   </div>

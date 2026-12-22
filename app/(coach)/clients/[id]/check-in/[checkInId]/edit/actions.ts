@@ -1,10 +1,15 @@
 'use server'
 
+import { after } from 'next/server'
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { redirect } from 'next/navigation'
 import { verifyCoachSession } from '@/lib/dal'
-import { validateCheckInFormData, combineDayWithTime } from '@/lib/check-in-validation'
+import { validateCheckInFormData, combineDayWithTime, typedValues } from '@/lib/check-in-validation'
+import { mergeScores } from '@/lib/scores'
 import type { CheckInFormErrors } from '@/lib/check-in-validation'
+import { mergeCoachConfig } from '@/lib/coach-config'
+import { analyseLatest } from '@/lib/analysis'
 import { CHECK_IN_STATUS } from '@/lib/check-in-status'
 
 export async function updateCoachCheckIn(
@@ -15,10 +20,15 @@ export async function updateCoachCheckIn(
 ): Promise<CheckInFormErrors> {
   const coach = await verifyCoachSession()
 
-  const result = validateCheckInFormData(formData, { requireDate: true })
+  const config = mergeCoachConfig(coach.config)
+  const result = validateCheckInFormData(formData, {
+    requireDate: true,
+    nutrition: config.showMacros,
+    scores: config.scores,
+  })
   if (!result.ok) return result.errors
 
-  const { weight, loggedProtein, loggedCarbs, loggedFats, sleepScore, fatigueScore, cycleAffected, clientReflection, changeNote } = result
+  const { weight, logged, sleepScore, fatigueScore, cycleAffected, scores, clientReflection, changeNote } = result
   if (!result.date) return { _form: 'Missing check-in date.' } // unreachable: requireDate validated above
 
   const client = await prisma.client.findUnique({
@@ -29,7 +39,7 @@ export async function updateCoachCheckIn(
 
   const existing = await prisma.checkIn.findUnique({
     where: { id: checkInId },
-    select: { clientId: true, status: true, date: true },
+    select: { clientId: true, status: true, date: true, aiSynthesis: true, scores: true },
   })
   if (!existing || existing.clientId !== clientId) {
     return { _form: 'Check-in not found.' }
@@ -54,16 +64,21 @@ export async function updateCoachCheckIn(
         data: {
           date,
           weight,
-          loggedProtein,
-          loggedCarbs,
-          loggedFats,
+          // No food fields on the form means keep what was logged before.
+          ...logged,
           sleepScore,
           fatigueScore,
           cycleAffected,
           clientReflection,
           changeNote: changeNote || null,
+          scores: mergeScores(existing.scores, config.scores, scores) as Prisma.InputJsonValue,
           aiSynthesis: null,
-          ...(wasApproved && { status: CHECK_IN_STATUS.Pending }),
+          // The approved message may already have reached the client, so it is
+          // kept next to the check-in instead of being wiped with the analysis.
+          ...(wasApproved && {
+            status: CHECK_IN_STATUS.Pending,
+            previousApproval: existing.aiSynthesis,
+          }),
         },
       }),
       ...(dateChanged
@@ -75,8 +90,13 @@ export async function updateCoachCheckIn(
     ])
   } catch (err) {
     console.error('[updateCoachCheckIn]', err)
-    return { _form: 'Something went wrong saving your changes. Please try again.' }
+    return {
+      _form: 'Something went wrong saving your changes. Please try again.',
+      _values: typedValues(formData),
+    }
   }
+
+  after(() => analyseLatest(clientId))
 
   redirect(`/clients/${clientId}`)
 }
@@ -84,8 +104,6 @@ export async function updateCoachCheckIn(
 export async function deleteCoachCheckIn(
   clientId: string,
   checkInId: string,
-  _prev: CheckInFormErrors,
-  _formData: FormData,
 ): Promise<CheckInFormErrors> {
   // Ownership chain identical to updateCoachCheckIn: session -> coach owns
   // client -> check-in belongs to client. Never trust ids from the form alone.
@@ -124,6 +142,8 @@ export async function deleteCoachCheckIn(
     console.error('[deleteCoachCheckIn]', err)
     return { _form: 'Something went wrong deleting the check-in. Please try again.' }
   }
+
+  after(() => analyseLatest(clientId))
 
   redirect(`/clients/${clientId}`)
 }

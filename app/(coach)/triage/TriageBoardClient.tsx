@@ -17,6 +17,7 @@ export type TriageClientRow = {
   triage: Triage;
   daysSinceLastCheckIn: number | null; // null = never checked in
   headline: string;
+  attention: string | null; // what the client wrote that needs a look
 };
 
 // ── Triage colour maps ────────────────────────────────────────────────────────
@@ -169,7 +170,13 @@ function ClientCard({
           {row.goal}
           {row.currentPhase ? ` · ${row.currentPhase}` : ""}
         </p>
-        <p className="truncate text-[13.5px] text-[#C3CAD4]">{row.headline}</p>
+        {row.attention ? (
+          <p className="line-clamp-2 text-[13.5px] text-text" title={row.attention}>
+            <span className="font-bold text-amber">From what they wrote: </span>{row.attention}
+          </p>
+        ) : (
+          <p className="truncate text-[13.5px] text-[#C3CAD4]">{row.headline}</p>
+        )}
       </div>
 
       {/* Days since check-in */}

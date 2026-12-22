@@ -6,6 +6,7 @@ import { AlertTriangle, ChevronDown, Loader2 } from "lucide-react";
 import { createClient, updateClient, type FormErrors } from "./actions";
 import { buttonClass } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { parseTypedNumber } from "@/lib/check-in-validation";
 import { LANGUAGES, DEFAULT_LANGUAGE } from "@/lib/i18n/languages";
 
 const GOALS  = ["Fat Loss", "Muscle Gain", "Maintenance", "Recomp"] as const;
@@ -29,6 +30,8 @@ type Props = {
   // Coach's configured default language, used as the create-mode default only.
   // On edit, initialValues.language wins, so existing clients are untouched.
   defaultLanguage?: string
+  // Whether this coach works with nutrition: without it there are no targets.
+  nutrition: boolean
 }
 
 function FieldError({ msg }: { msg?: string }) {
@@ -43,9 +46,10 @@ const inputBase =
   "disabled:opacity-50";
 
 function collectWarnings(form: HTMLFormElement): string[] {
-  const protein = parseFloat((form.elements.namedItem("targetProtein") as HTMLInputElement)?.value ?? "");
-  const carbs   = parseFloat((form.elements.namedItem("targetCarbs")   as HTMLInputElement)?.value ?? "");
-  const fats    = parseFloat((form.elements.namedItem("targetFats")    as HTMLInputElement)?.value ?? "");
+  const data = new FormData(form);
+  const protein = parseTypedNumber(data.get("targetProtein"));
+  const carbs   = parseTypedNumber(data.get("targetCarbs"));
+  const fats    = parseTypedNumber(data.get("targetFats"));
 
   const ws: string[] = [];
 
@@ -69,7 +73,7 @@ function collectWarnings(form: HTMLFormElement): string[] {
   return ws;
 }
 
-export function AddClientForm({ initialValues, defaultLanguage }: Props) {
+export function AddClientForm({ initialValues, defaultLanguage, nutrition }: Props) {
   const isEdit = !!initialValues;
 
   const boundAction = isEdit
@@ -212,13 +216,14 @@ export function AddClientForm({ initialValues, defaultLanguage }: Props) {
         </div>
 
         {/* ── Macro targets ────────────────────────────────────── */}
+        {nutrition && (
         <div key={formKey + "-macros"} className="rounded-2xl border border-hair bg-surface p-6 space-y-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
           <div>
             <h2 className="text-[11px] font-semibold uppercase tracking-[0.1em] text-muted-1">
               Macro targets
             </h2>
             <p className="mt-0.5 text-xs text-muted-2">
-              The coach engine uses these to assess weekly adherence.
+              The weekly check-in is compared with these.
             </p>
           </div>
 
@@ -233,7 +238,7 @@ export function AddClientForm({ initialValues, defaultLanguage }: Props) {
                   {label} <span className="text-red">*</span>
                 </label>
                 <input
-                  id={id} name={id} type="number" min="0" step="any"
+                  id={id} name={id} type="text" inputMode="decimal"
                   placeholder={placeholder} disabled={isPending}
                   defaultValue={defaultVal}
                   className={cn(inputBase, "border-hair-2", error && "border-red focus-visible:ring-[color-mix(in_oklab,var(--red)_30%,transparent)]")}
@@ -243,6 +248,7 @@ export function AddClientForm({ initialValues, defaultLanguage }: Props) {
             ))}
           </div>
         </div>
+        )}
 
         {/* ── Optional collapsible ─────────────────────────────── */}
         <details

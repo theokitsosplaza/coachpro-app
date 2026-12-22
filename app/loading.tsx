@@ -7,7 +7,7 @@ import { PortalSkeleton } from "@/components/portal-skeleton";
 
 // Root loading fallback — the default for every route that lacks its own.
 //
-// The client portal (VitaeForce, white-labeled) shares this fallback too, and
+// The client portal shares this fallback too, and
 // that is the whole problem this file solves: the portal's (protected) layout
 // accesses runtime data (cookies + DB via verifyClientSession), and per Next's
 // rules a *segment* loading.js does NOT render a fallback for a layout's runtime
@@ -18,7 +18,7 @@ import { PortalSkeleton } from "@/components/portal-skeleton";
 // the client's white-labeled portal.
 //
 // Fix: this fallback is a Client Component that branches on the pathname —
-// the VitaeForce portal skeleton for /portal/*, the coach dashboard skeleton
+// the portal skeleton for /portal/*, the coach dashboard skeleton
 // everywhere else. usePathname() is available (and correct) during the streamed
 // SSR of the fallback, so the very first paint is already route-appropriate.
 export default function RootLoading() {

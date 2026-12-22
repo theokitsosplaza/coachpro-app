@@ -2,6 +2,10 @@ import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
 import { AddClientForm } from '../../new/AddClientForm'
 import { verifyCoachSession } from '@/lib/dal'
+import { mergeCoachConfig } from '@/lib/coach-config'
+
+// Saving reads the latest check-in again after the response.
+export const maxDuration = 60
 
 export default async function EditClientPage({
   params,
@@ -16,6 +20,7 @@ export default async function EditClientPage({
 
   return (
     <AddClientForm
+      nutrition={mergeCoachConfig(coach.config).showMacros}
       initialValues={{
         id: client.id,
         name: client.name,

@@ -1,10 +1,14 @@
 'use server'
 
+import { after } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { redirect } from 'next/navigation'
 import { verifyCoachSession } from '@/lib/dal'
 import { deleteOrphanedAuthUser } from '@/lib/auth-user-cleanup'
 import { toLanguage } from '@/lib/i18n/languages'
+import { analyseLatest } from '@/lib/analysis'
+import { mergeCoachConfig } from '@/lib/coach-config'
+import { parseTypedNumber } from '@/lib/check-in-validation'
 import { CHECK_IN_STATUS } from '@/lib/check-in-status'
 
 export type FormErrors = {
@@ -34,26 +38,29 @@ type ParsedData = {
   name: string
   goal: string
   currentPhase: string
-  targetProtein: number
-  targetCarbs: number
-  targetFats: number
+  // null when the coach does not work with nutrition, so nothing was asked.
+  targets: { targetProtein: number; targetCarbs: number; targetFats: number } | null
   email: string | null
   phone: string | null
   language: string
 }
 
 const VALID_GOALS  = ['Fat Loss', 'Muscle Gain', 'Maintenance', 'Recomp']
+// The approval screen refuses more than this too (app/api/checkin-approve).
+const MAX_TARGET_GRAMS = 2000
+
 const VALID_PHASES = ['Cut', 'Bulk', 'Maintenance', 'Not started yet']
 
 function parseAndValidate(
   formData: FormData,
+  nutrition: boolean,
 ): { errors: FormErrors; data?: never } | { errors?: never; data: ParsedData } {
-  const name         = (formData.get('name') as string).trim()
+  const name         = ((formData.get('name') as string) ?? '').trim()
   const goal         = formData.get('goal') as string
   const currentPhase = formData.get('currentPhase') as string
-  const proteinRaw   = formData.get('targetProtein') as string
-  const carbsRaw     = formData.get('targetCarbs') as string
-  const fatsRaw      = formData.get('targetFats') as string
+  const proteinRaw   = (formData.get('targetProtein') as string) ?? ''
+  const carbsRaw     = (formData.get('targetCarbs') as string) ?? ''
+  const fatsRaw      = (formData.get('targetFats') as string) ?? ''
   const email        = ((formData.get('email') as string) ?? '').trim().toLowerCase() || null
   const phone        = ((formData.get('phone') as string) ?? '').trim() || null
   // SOFT validation: an unknown code silently falls back to the default —
@@ -78,20 +85,22 @@ function parseAndValidate(
   if (!VALID_GOALS.includes(goal))          errors.goal         = 'Please select a goal.'
   if (!VALID_PHASES.includes(currentPhase)) errors.currentPhase = 'Please select a phase.'
 
-  const targetProtein = parseFloat(proteinRaw)
-  const targetCarbs   = parseFloat(carbsRaw)
-  const targetFats    = parseFloat(fatsRaw)
+  let targets: ParsedData['targets'] = null
+  if (nutrition) {
+    const targetProtein = parseTypedNumber(proteinRaw)
+    const targetCarbs   = parseTypedNumber(carbsRaw)
+    const targetFats    = parseTypedNumber(fatsRaw)
+    const amountError   = `Enter an amount from 0 to ${MAX_TARGET_GRAMS} g.`
 
-  if (!proteinRaw || isNaN(targetProtein) || targetProtein < 0)
-    errors.targetProtein = 'Enter a valid amount (0 or more).'
-  if (!carbsRaw || isNaN(targetCarbs) || targetCarbs < 0)
-    errors.targetCarbs = 'Enter a valid amount (0 or more).'
-  if (!fatsRaw || isNaN(targetFats) || targetFats < 0)
-    errors.targetFats = 'Enter a valid amount (0 or more).'
+    if (!(targetProtein <= MAX_TARGET_GRAMS)) errors.targetProtein = amountError
+    if (!(targetCarbs <= MAX_TARGET_GRAMS))   errors.targetCarbs   = amountError
+    if (!(targetFats <= MAX_TARGET_GRAMS))    errors.targetFats    = amountError
+    targets = { targetProtein, targetCarbs, targetFats }
+  }
 
   if (Object.keys(errors).length > 0) return { errors: { ...errors, _values } }
 
-  return { data: { name, goal, currentPhase, targetProtein, targetCarbs, targetFats, email, phone, language } }
+  return { data: { name, goal, currentPhase, targets, email, phone, language } }
 }
 
 function valuesFromParsed(data: ParsedData): NonNullable<FormErrors['_values']> {
@@ -99,9 +108,9 @@ function valuesFromParsed(data: ParsedData): NonNullable<FormErrors['_values']> 
     name:          data.name,
     goal:          data.goal,
     currentPhase:  data.currentPhase,
-    targetProtein: String(data.targetProtein),
-    targetCarbs:   String(data.targetCarbs),
-    targetFats:    String(data.targetFats),
+    targetProtein: String(data.targets?.targetProtein ?? ''),
+    targetCarbs:   String(data.targets?.targetCarbs ?? ''),
+    targetFats:    String(data.targets?.targetFats ?? ''),
     email:         data.email ?? '',
     phone:         data.phone ?? '',
     language:      data.language,
@@ -114,13 +123,18 @@ export async function createClient(
 ): Promise<FormErrors> {
   const coach = await verifyCoachSession()
 
-  const result = parseAndValidate(formData)
+  const result = parseAndValidate(formData, mergeCoachConfig(coach.config).showMacros)
   if (result.errors) return result.errors
 
+  const { targets, ...clientFields } = result.data
   let newClientId: string
   try {
     const client = await prisma.client.create({
-      data: { coachId: coach.id, ...result.data },
+      data: {
+        coachId: coach.id,
+        ...clientFields,
+        ...(targets ?? { targetProtein: 0, targetCarbs: 0, targetFats: 0 }),
+      },
       select: { id: true },
     })
     newClientId = client.id
@@ -142,7 +156,7 @@ export async function updateClient(
 ): Promise<FormErrors> {
   const coach = await verifyCoachSession()
 
-  const result = parseAndValidate(formData)
+  const result = parseAndValidate(formData, mergeCoachConfig(coach.config).showMacros)
   if (result.errors) return result.errors
 
   const _values = valuesFromParsed(result.data)
@@ -163,7 +177,9 @@ export async function updateClient(
   // AFTER the DB write succeeds — DB-first, so a failed write can never strand a
   // live Client against a deleted auth user.
   const oldAuthUserId = emailChanged ? current.authUserId : null
-  const updateData = emailChanged ? { ...result.data, authUserId: null } : result.data
+  // With no target fields on the form, the client's old targets stay.
+  const { targets, ...clientFields } = result.data
+  const updateData = { ...clientFields, ...targets, ...(emailChanged && { authUserId: null }) }
 
   // Cached AI output (CheckIn.aiSynthesis) embeds the clientMessage in the
   // client's OLD language, and the analysis route serves the cache without
@@ -203,6 +219,8 @@ export async function updateClient(
   if (oldAuthUserId) {
     await deleteOrphanedAuthUser(oldAuthUserId)
   }
+
+  if (languageChanged) after(() => analyseLatest(clientId))
 
   redirect(`/clients/${clientId}`)
 }

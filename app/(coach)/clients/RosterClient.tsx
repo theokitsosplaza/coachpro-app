@@ -31,9 +31,11 @@ function initialsOf(name: string): string {
 export function RosterClient({
   roster,
   view,
+  nutrition,
 }: {
   roster: RosterEntry[];
   view: "active" | "archived";
+  nutrition: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [pendingDelete, setPendingDelete] = useState<{
@@ -207,6 +209,7 @@ export function RosterClient({
               </div>
 
               {/* Macro chips — hidden on narrow screens so the name has room. */}
+              {nutrition && (
               <div className="flex shrink-0 gap-2 max-[860px]:hidden">
                 {isArchived ? (
                   <>
@@ -249,6 +252,7 @@ export function RosterClient({
                   </>
                 )}
               </div>
+              )}
             </Link>
 
             {/* Action buttons — fire server actions, kept as siblings of the Link */}

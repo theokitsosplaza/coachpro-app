@@ -29,7 +29,6 @@ export const LANGUAGES = {
   //             ("write in Greek") — the prompt layer reads ONLY this, so a
   //             new language needs no prompt edit.
   // dateLocale: BCP 47 locale for date formatting in client-facing UI.
-  //             Not consumed anywhere yet (reserved for Stage 4 / portal).
   en: { label: 'English',          aiName: 'English', dateLocale: 'en-GB', dictionary: en },
   el: { label: 'Greek (Ελληνικά)', aiName: 'Greek',   dateLocale: 'el-GR', dictionary: el },
   es: { label: 'Español',          aiName: 'Spanish', dateLocale: 'es-ES', dictionary: es },
@@ -57,4 +56,13 @@ export function toLanguage(raw: unknown): Language {
 
 export function getDictionary(lang: Language): Dictionary {
   return LANGUAGES[lang].dictionary
+}
+
+/** A date the way this client's language writes it, for the portal. */
+export function formatDate(date: Date, lang: Language, style: 'short' | 'long' = 'short'): string {
+  return date.toLocaleDateString(LANGUAGES[lang].dateLocale, {
+    day: 'numeric',
+    month: style,
+    ...(style === 'short' ? {} : { year: 'numeric' }),
+  })
 }

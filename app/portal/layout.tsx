@@ -1,14 +1,11 @@
 import type { Metadata } from 'next'
 
-// Client-facing branding. The root layout's metadata (title "Vimafy | AI
-// Check-ins" and a coach-framed description) is inherited by every route,
-// including the portal. This portal-scoped layout overrides title +
-// description for /portal/* ONLY, so clients see "VitaeForce" while the
-// coach app keeps the root brand. Root uses a plain-string title (no
-// title.template), so this value is used verbatim, not augmented.
+// The root layout's title and description speak to coaches, so the portal has its
+// own. Every coach's clients share these pages before signing in, so no coach's
+// name here: the signed-in header shows it.
 export const metadata: Metadata = {
-  title: 'VitaeForce',
-  description: 'Your VitaeForce portal',
+  title: 'Check-in',
+  description: 'Send your weekly check-in to your coach.',
 }
 
 export default function PortalLayout({

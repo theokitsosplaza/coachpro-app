@@ -6,6 +6,6 @@ export default async function AddClientPage() {
   const coach = await verifyCoachSession();
   // The coach's default language pre-selects the picker for NEW clients only
   // (the edit form uses the client's own stored language).
-  const { defaultClientLanguage } = mergeCoachConfig(coach.config);
-  return <AddClientForm defaultLanguage={defaultClientLanguage} />;
+  const { defaultClientLanguage, showMacros } = mergeCoachConfig(coach.config);
+  return <AddClientForm defaultLanguage={defaultClientLanguage} nutrition={showMacros} />;
 }

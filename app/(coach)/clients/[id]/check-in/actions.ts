@@ -1,10 +1,12 @@
 'use server'
 
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { redirect } from 'next/navigation'
 import { verifyCoachSession } from '@/lib/dal'
-import { validateCheckInFormData, combineDayWithTime } from '@/lib/check-in-validation'
+import { validateCheckInFormData, combineDayWithTime, typedValues } from '@/lib/check-in-validation'
 import type { CheckInFormErrors } from '@/lib/check-in-validation'
+import { mergeCoachConfig } from '@/lib/coach-config'
 import { CHECK_IN_STATUS } from '@/lib/check-in-status'
 
 export async function createCheckIn(
@@ -14,10 +16,15 @@ export async function createCheckIn(
 ): Promise<CheckInFormErrors> {
   const coach = await verifyCoachSession()
 
-  const result = validateCheckInFormData(formData, { requireDate: true })
+  const config = mergeCoachConfig(coach.config)
+  const result = validateCheckInFormData(formData, {
+    requireDate: true,
+    nutrition: config.showMacros,
+    scores: config.scores,
+  })
   if (!result.ok) return result.errors
 
-  const { weight, loggedProtein, loggedCarbs, loggedFats, sleepScore, fatigueScore, cycleAffected, clientReflection, changeNote } = result
+  const { weight, logged, sleepScore, fatigueScore, cycleAffected, scores, clientReflection, changeNote } = result
   if (!result.date) return { _form: 'Missing check-in date.' } // unreachable: requireDate validated above
 
   // Verify the client belongs to the authenticated coach before writing.
@@ -51,14 +58,13 @@ export async function createCheckIn(
           clientId,
           date,
           weight,
-          loggedProtein,
-          loggedCarbs,
-          loggedFats,
+          ...(logged ?? { loggedProtein: 0, loggedCarbs: 0, loggedFats: 0 }),
           sleepScore,
           fatigueScore,
           cycleAffected,
           clientReflection,
           changeNote: changeNote || null,
+          scores: scores as Prisma.InputJsonValue,
           status: CHECK_IN_STATUS.Pending,
         },
       }),
@@ -71,7 +77,10 @@ export async function createCheckIn(
     ])
   } catch (err) {
     console.error('[createCheckIn]', err)
-    return { _form: 'Something went wrong saving to the database. Please try again.' }
+    return {
+      _form: 'Something went wrong saving to the database. Please try again.',
+      _values: typedValues(formData),
+    }
   }
 
   // redirect throws — must be outside try/catch
